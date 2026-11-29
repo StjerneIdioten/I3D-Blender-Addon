@@ -1,27 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal
+from typing import Literal
 
-from ..ids import IdKind
+from ..ids import IdAllocator, IdKind
 from .base import IdEntryTable
-
-if TYPE_CHECKING:
-    from ..ctx import ExportContext
-
 
 FileKind = Literal["image", "shader", "reference", "generic"]
 FileKey = tuple[FileKind, str]
-
-
-MODHUB_FOLDER: Final[Mapping[FileKind, str]] = {
-    "image": "textures",
-    "shader": "shaders",
-    "reference": "assets",
-    "generic": "",
-}
 
 
 @dataclass(slots=True)
@@ -40,10 +27,10 @@ class FileEntry:
 class FileTable(IdEntryTable[FileKey, FileEntry]):
     """Deduplicates file references and provides stable file IDs."""
 
-    ctx: ExportContext
+    ids: IdAllocator
 
     def _make_entry(self, *, kind: FileKind, blender_path: str) -> tuple[int, FileEntry]:
-        file_id = self.ctx.ids.alloc(IdKind.FILE)
+        file_id = self.ids.alloc(IdKind.FILE)
         return file_id, FileEntry(id=file_id, kind=kind, blender_path=blender_path)
 
     def add(self, *, kind: FileKind, blender_path: str) -> int:

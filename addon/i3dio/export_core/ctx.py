@@ -11,6 +11,7 @@ from .. import addon_logging
 from .ids import IdAllocator
 from .ir import ExportIR, SceneNode
 from .ir.builder import SceneBuilder
+from .resources import FileTable, MaterialTable
 
 if TYPE_CHECKING:
     import mathutils
@@ -39,6 +40,8 @@ class ExportContext:
     features: frozenset[str] = field(init=False, repr=False)
     conversion_matrix_inv: mathutils.Matrix = field(init=False)
     builder: SceneBuilder = field(init=False)
+    files: FileTable = field(init=False)
+    materials: MaterialTable = field(init=False)
     i3d_folder: Path = field(init=False)
 
     unit_scale: float = 1.0
@@ -47,6 +50,8 @@ class ExportContext:
         self.filepath = Path(self.filepath)
         self.conversion_matrix_inv = self.conversion_matrix.inverted_safe()
         self.builder = SceneBuilder(self)
+        self.files = FileTable(self.ids)
+        self.materials = MaterialTable(self.ids)
         self.i3d_folder = self.filepath.parent
         self.features = frozenset(self.settings.get("features_to_export", ()))
 
