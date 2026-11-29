@@ -5,6 +5,7 @@ from bpy_extras.node_shader_utils import PrincipledBSDFWrapper, ShaderImageTextu
 
 from .. import utility, xml_i3d
 from ..i3d import I3D
+from ..i3d_attributes.resolve import make_value_reader, requirements_met
 from ..shaders.manager import SHADER_DEFAULT
 from ..shaders.registry import get_shader_dict
 from .node import Node
@@ -107,6 +108,15 @@ class Material(Node):
         self._export_shader_settings()
 
     def _write_properties(self):
+        # Refractionmap is meaningful even when all of its attributes match I3D defaults
+        schema = type(self.i3d_attrs).i3d_schema
+        read_value = make_value_reader(self.i3d_attrs, schema, owner=self.blender_material)
+        if (
+            requirements_met('refraction_map', schema, read_value)
+            and read_value('refraction_map') is True
+            and 'Refractionmap' not in self.xml_elements
+        ):
+            self.xml_elements['Refractionmap'] = xml_i3d.SubElement(self.element, 'Refractionmap')
         xml_i3d.write_i3d_properties(self.blender_material, self.i3d_attrs, self.xml_elements)
 
     def _export_shader_settings(self) -> None:

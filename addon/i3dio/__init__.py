@@ -21,6 +21,7 @@ _MODULES = (
     ui.udim_picker,
     shaders.registry,
     ui.material_templates,
+    i3d_attributes.material,
     ui.shader_picker,
     ui.udim_to_mat_template,
     ui.exporter,

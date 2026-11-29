@@ -3,229 +3,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import bpy
-from bpy.app.handlers import load_post
-from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, PointerProperty, StringProperty
 from bpy.types import Panel
 
 from .. import __package__ as base_package
-from ..constants import I3D_MAX
-from ..shaders.manager import SHADER_DEFAULT, ShaderManager
-from ..shaders.migration import detect_fs_version, migrate_old_shader_format
+from ..i3d_attributes.material import I3DMaterialShader, I3DShaderTexture
+from ..i3d_attributes.resolve import make_value_reader, requirements_met
+from ..shaders.manager import SHADER_DEFAULT
+from ..shaders.migration import detect_fs_version
 from ..shaders.registry import get_shader_dict
 from ..utility import get_fs_data_path
-from .helper_functions import humanize_template
+from .helper_functions import humanize_template, i3d_property
 from .material_templates import TEMPLATES_GROUP_NAMES
 
-classes = []
 
-
-def register(cls):
-    classes.append(cls)
-    return cls
-
-
-@register
-class I3DRequiredVertexAttribute(bpy.types.PropertyGroup):
-    name: StringProperty()
-
-
-@register
-class I3DShaderTexture(bpy.types.PropertyGroup):
-    name: StringProperty(default='Unnamed Texture')
-    source: StringProperty(
-        name='Texture source',
-        description='Path to the texture',
-        default='',
-        subtype='FILE_PATH',
-        options={'PATH_SUPPORTS_BLEND_RELATIVE'},
-    )
-    default_source: StringProperty()
-    template: StringProperty()
-
-
-@register
-class I3DShaderDynamicParams(bpy.types.PropertyGroup):
-    """Dynamic container for shader parameter values (populated at runtime via id_properties)."""
-
-    pass
-
-
-@register
-class I3DShaderVariation(bpy.types.PropertyGroup):
-    name: StringProperty(default=SHADER_DEFAULT)
-
-
-@register
-class I3DMaterialShader(bpy.types.PropertyGroup):
-    shader_game_version: StringProperty(options={'HIDDEN'})  # Used for migrating shaders between game versions
-
-    def _custom_shaders_update(self, _context) -> None:
-        self['shader_name'] = SHADER_DEFAULT
-        ShaderManager(self.id_data).update_shader()
-
-    use_custom_shaders: BoolProperty(
-        name='Use Custom Shaders',
-        description='Enable to use custom shaders instead of game shaders',
-        default=False,
-        update=_custom_shaders_update,
-    )
-
-    def _shader_name_getter(self) -> str:
-        return self.get('shader_name', SHADER_DEFAULT)
-
-    def _shader_name_setter(self, shader_name: str) -> None:
-        if shader_name != self.get('shader_name', SHADER_DEFAULT):
-            self['shader_name'] = shader_name
-            ShaderManager(self.id_data).update_shader()
-
-    def _shader_name_search(self, _context, _search: str) -> list[str]:
-        shader_dict = get_shader_dict(self.use_custom_shaders)
-        return [name for name in shader_dict]
-
-    shader_name: StringProperty(
-        name='Shader',
-        description='The shader to use for this material',
-        get=_shader_name_getter,
-        set=_shader_name_setter,
-        search=_shader_name_search,
-    )
-
-    def _variation_getter(self) -> str:
-        return self.get('shader_variation_name', SHADER_DEFAULT)
-
-    def _variation_setter(self, variation_name: str) -> None:
-        if variation_name == self.get('shader_variation_name', SHADER_DEFAULT):
-            return  # No change, return to avoid RecursionError
-        if variation_name in [v.name for v in self.shader_variations] or variation_name == SHADER_DEFAULT:
-            self['shader_variation_name'] = variation_name
-            ShaderManager(self.id_data).update_variation(variation_name)
-            return
-        self['shader_variation_name'] = SHADER_DEFAULT
-        ShaderManager(self.id_data).update_variation(SHADER_DEFAULT)
-
-    def _shader_variation_name_search(self, _context, _search: str) -> list[str]:
-        return [variation.name for variation in self.shader_variations]
-
-    shader_variation_name: StringProperty(
-        name="Variation",
-        description="The selected variation for the current shader",
-        get=_variation_getter,
-        set=_variation_setter,
-        search=_shader_variation_name_search,
-    )
-    shader_variations: CollectionProperty(type=I3DShaderVariation)
-
-    shader_material_params: PointerProperty(type=I3DShaderDynamicParams)
-    shader_material_textures: CollectionProperty(type=I3DShaderTexture)
-    required_vertex_attributes: CollectionProperty(type=I3DRequiredVertexAttribute)
-
-    use_material_slot_name: BoolProperty(
-        name="Enable Material Slot Name",
-        description="If checked, this material will export a material slot name",
-        default=False,
-    )
-
-    material_slot_name: StringProperty(
-        name="Material Slot Name", description="If left empty, the material name will be used instead", default=""
-    )
-
-    i3d_map = {
-        'alpha_blending': {'name': 'alphaBlending', 'default': False},
-        'shading_rate': {'name': 'shadingRate', 'default': '1x1'},
-        'refraction_map': {'name': 'refractionMap', 'default': False, 'placement': None},
-        'refraction_type': {
-            'name': 'type',
-            'default': 'planar',
-            'placement': 'Refractionmap',
-            'depends': [{'name': 'refraction_map', 'value': True}],
-        },
-        'light_absorbance': {  # All in game files use 1.0, so therefor setting blender default to 1.0
-            'name': 'coeff',
-            'default': 0.0,
-            'blender_default': 1.0,
-            'placement': 'Refractionmap',
-            'depends': [{'name': 'refraction_map', 'value': True}],
-        },
-        'refraction_bump_scale': {  # Most game files use 0.1, so therefor setting blender default to 0.1
-            'name': 'bumpScale',
-            'default': 0.5,
-            'blender_default': 0.1,
-            'placement': 'Refractionmap',
-            'depends': [{'name': 'refraction_map', 'value': True}],
-        },
-        'refraction_with_ssr_data': {
-            'name': 'withSSRData',
-            'default': False,
-            'placement': 'Refractionmap',
-            'depends': [{'name': 'refraction_map', 'value': True}],
-        },
-    }
-
-    alpha_blending: BoolProperty(
-        name="Alpha Blending",
-        description="Enable alpha blending for this material",
-        default=i3d_map['alpha_blending']['default'],
-    )
-
-    shading_rate: EnumProperty(
-        name="Shading Rate",
-        description=(
-            "Control the shading quality. Lower values (e.g. 1x1) give the highest quality, "
-            "while higher values (e.g. 4x4) reduce shading detail"
-        ),
-        items=[
-            ('1x1', '1x1', '1x1'),
-            ('1x2', '1x2', '1x2'),
-            ('2x1', '2x1', '2x1'),
-            ('2x2', '2x2', '2x2'),
-            ('2x4', '2x4', '2x4'),
-            ('4x2', '4x2', '4x2'),
-            ('4x4', '4x4', '4x4'),
-        ],
-        default=i3d_map['shading_rate']['default'],
-    )
-
-    refraction_map: BoolProperty(
-        name="Refraction Map",
-        description="Enable refraction for this material (e.g., glass, water effects)",
-        default=False,
-    )
-
-    refraction_type: EnumProperty(
-        # Only "planar" exists, in case more will be added have it as a enum and not expose to UI
-        name="Refraction Type",
-        description="Method used for refraction",
-        items=[
-            ('planar', 'Planar', 'Planar refraction for flat surfaces'),
-        ],
-        default=i3d_map['refraction_type']['default'],
-        options={'HIDDEN'},
-    )
-
-    light_absorbance: FloatProperty(
-        name="Absorbance Coefficient",
-        description="Amount of light absorbed when passing through the material (higher = darker look)",
-        default=i3d_map['light_absorbance']['blender_default'],
-        min=0.0,
-        max=I3D_MAX,
-    )
-
-    refraction_bump_scale: FloatProperty(
-        name="Bump Scale",
-        description="Intensity of the bump map distortion effect for refraction",
-        default=i3d_map['refraction_bump_scale']['blender_default'],
-        min=0.0,
-        max=I3D_MAX,
-    )
-
-    refraction_with_ssr_data: BoolProperty(
-        name="SSR Data",
-        description="Enable Screen Space Reflections for refraction, for more realistic glass or water effects",
-        default=i3d_map['refraction_with_ssr_data']['default'],
-    )
-
-
-@register
 class I3D_IO_PT_material_shader(Panel):
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
@@ -250,13 +40,20 @@ class I3D_IO_PT_material_shader(Panel):
 
         main_props = layout.column(align=True)
         main_props.use_property_split = True
-        main_props.prop(i3d_attributes, 'shading_rate')
-        main_props.prop(i3d_attributes, 'alpha_blending')
+        read_value = make_value_reader(i3d_attributes, I3DMaterialShader.i3d_schema, owner=material)
+        i3d_property(main_props, i3d_attributes, 'shading_rate', material, read_value=read_value)
+        i3d_property(main_props, i3d_attributes, 'alpha_blending', material, read_value=read_value)
         box = layout.box()
-        box.prop(material.i3d_attributes, 'use_material_slot_name')
-        row = box.row()
-        row.enabled = material.i3d_attributes.use_material_slot_name
-        row.prop(material.i3d_attributes, 'material_slot_name', text="Custom Name", placeholder=material.name)
+        i3d_property(box, i3d_attributes, 'use_material_slot_name', material, read_value=read_value)
+        i3d_property(
+            box,
+            i3d_attributes,
+            'material_slot_name',
+            material,
+            read_value=read_value,
+            text="Custom Name",
+            placeholder=material.name,
+        )
 
         layout.separator(type='LINE')
 
@@ -413,34 +210,24 @@ def draw_shader_group_panels(layout: bpy.types.UILayout, material: bpy.types.Mat
 
 
 def draw_refraction_attributes(layout: bpy.types.UILayout, i3d_attributes: I3DMaterialShader) -> None:
-    if i3d_attributes.shader_name not in {"exhaustShader", "oceanShader", "precipitionShader", "waterfallShader"}:
-        i3d_attributes.property_unset('refraction_map')
-        return  # Only draw refraction attributes for specified shaders
+    material = i3d_attributes.id_data
+    schema = I3DMaterialShader.i3d_schema
+    read_value = make_value_reader(i3d_attributes, schema, owner=material)
+    if not requirements_met('refraction_map', schema, read_value):
+        return
     header, panel = layout.panel('i3d_material_refraction', default_closed=False)
     header.prop(i3d_attributes, 'refraction_map', text="")
     header.label(text="Refraction Map")
     if panel:
         panel.use_property_split = True
-        panel.enabled = i3d_attributes.refraction_map
-        panel.prop(i3d_attributes, 'light_absorbance')
-        panel.prop(i3d_attributes, 'refraction_bump_scale')
-        panel.prop(i3d_attributes, 'refraction_with_ssr_data')
-
-        if not i3d_attributes.refraction_map:
-            i3d_attributes.property_unset('light_absorbance')
-            i3d_attributes.property_unset('refraction_bump_scale')
-            i3d_attributes.property_unset('refraction_with_ssr_data')
+        i3d_property(panel, i3d_attributes, 'light_absorbance', material, read_value=read_value)
+        i3d_property(panel, i3d_attributes, 'refraction_bump_scale', material, read_value=read_value)
+        i3d_property(panel, i3d_attributes, 'refraction_with_ssr_data', material, read_value=read_value)
 
 
-def register():
-    for cls in classes:
-        bpy.utils.register_class(cls)
-    bpy.types.Material.i3d_attributes = PointerProperty(type=I3DMaterialShader)
-    load_post.append(migrate_old_shader_format)
+def register() -> None:
+    bpy.utils.register_class(I3D_IO_PT_material_shader)
 
 
-def unregister():
-    load_post.remove(migrate_old_shader_format)
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
-    del bpy.types.Material.i3d_attributes
+def unregister() -> None:
+    bpy.utils.unregister_class(I3D_IO_PT_material_shader)
