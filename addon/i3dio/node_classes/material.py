@@ -18,7 +18,8 @@ class Material(Node):
 
     def __init__(self, id_: int, i3d: I3D, blender_material: bpy.types.Material):
         self.blender_material = blender_material
-        self.i3d_attrs = blender_material.i3d_attributes
+        # Add-on settings can change without refreshing the evaluated material.
+        self.i3d_attrs = blender_material.original.i3d_attributes
         super().__init__(id_, i3d, None)
 
     @property
@@ -110,14 +111,15 @@ class Material(Node):
     def _write_properties(self):
         # Refractionmap is meaningful even when all of its attributes match I3D defaults
         schema = type(self.i3d_attrs).i3d_schema
-        read_value = make_value_reader(self.i3d_attrs, schema, owner=self.blender_material)
+        source_material = self.i3d_attrs.id_data
+        read_value = make_value_reader(self.i3d_attrs, schema, owner=source_material)
         if (
             requirements_met('refraction_map', schema, read_value)
             and read_value('refraction_map') is True
             and 'Refractionmap' not in self.xml_elements
         ):
             self.xml_elements['Refractionmap'] = xml_i3d.SubElement(self.element, 'Refractionmap')
-        xml_i3d.write_i3d_properties(self.blender_material, self.i3d_attrs, self.xml_elements)
+        xml_i3d.write_i3d_properties(source_material, self.i3d_attrs, self.xml_elements)
 
     def _export_shader_settings(self) -> None:
         if self.i3d_attrs.shader_name != SHADER_DEFAULT:
