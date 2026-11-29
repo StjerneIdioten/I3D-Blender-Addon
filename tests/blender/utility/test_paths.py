@@ -11,8 +11,12 @@ def test_fs_path_resolution(addon, game_data):
     assert not utility.is_fs_builtin_path("$database/shaders/example.xml")
 
 
-def test_fs_path_requires_configured_data_directory(addon, monkeypatch):
+def test_fs_path_requires_configured_data_directory(addon):
     prefs = bpy.context.preferences.addons[addon.__package__].preferences
-    monkeypatch.setattr(prefs, "fs_data_path", "")
+    previous_path = prefs.fs_data_path
 
-    assert addon.utility.fs_builtin_to_disk_path("$data/shaders/example.xml") is None
+    try:
+        prefs.fs_data_path = ""
+        assert addon.utility.fs_builtin_to_disk_path("$data/shaders/example.xml") is None
+    finally:
+        prefs.fs_data_path = previous_path
