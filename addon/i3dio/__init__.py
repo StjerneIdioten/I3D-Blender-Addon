@@ -12,14 +12,14 @@ if "_MODULES" in locals():
             if '.' not in child_name:
                 globals().pop(child_name, None)
 
-from . import i3d_attributes, ui
+from . import i3d_attributes, shaders, ui
 
 _MODULES = (
     i3d_attributes.mesh,
     i3d_attributes.light,
     ui.addon_preferences,
     ui.udim_picker,
-    ui.shader_parser,
+    shaders.registry,
     ui.material_templates,
     ui.shader_picker,
     ui.udim_to_mat_template,

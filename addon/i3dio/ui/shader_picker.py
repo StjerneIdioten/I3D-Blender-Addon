@@ -3,104 +3,18 @@ from __future__ import annotations
 from pathlib import Path
 
 import bpy
-from bpy.app.handlers import load_post, persistent
+from bpy.app.handlers import load_post
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, PointerProperty, StringProperty
 from bpy.types import Panel
 
 from .. import __package__ as base_package
 from ..constants import I3D_MAX
+from ..shaders.manager import SHADER_DEFAULT, ShaderManager
+from ..shaders.migration import detect_fs_version, migrate_old_shader_format
+from ..shaders.registry import get_shader_dict
 from ..utility import get_fs_data_path
-from .helper_functions import detect_fs_version, humanize_template, is_version_compatible
+from .helper_functions import humanize_template
 from .material_templates import TEMPLATES_GROUP_NAMES
-from .shader_migration_utils import migrate_material_parameters, migrate_material_textures, migrate_variation
-from .shader_parser import ShaderParameter, ShaderTexture, get_shader_dict
-
-SHADER_DEFAULT = ''
-
-
-def _clone_shader_texture(tex: I3DShaderTexture) -> dict:
-    return {k: getattr(tex, k) for k in ('name', 'source', 'default_source')}
-
-
-class ShaderManager:
-    """Manages synchronization of material attributes and UI with parsed shader data."""
-
-    def __init__(self, material: bpy.types.Material) -> None:
-        self.attributes = material.i3d_attributes
-        self.shader_dict = get_shader_dict(self.attributes.use_custom_shaders)
-        self.dynamic_params = self.attributes.shader_material_params
-        self.cached_textures = {t.name: _clone_shader_texture(t) for t in self.attributes.shader_material_textures}
-        self.shader = self.shader_dict.get(self.attributes.shader_name, None)
-
-    def clear_shader_data(self, clear_all: bool = False) -> None:
-        self.attributes.shader_material_textures.clear()
-        self.attributes.required_vertex_attributes.clear()
-        if clear_all:
-            self._cleanup_unused_params(set())  # When clearing all, remove all params
-            self.attributes.shader_variation_name = SHADER_DEFAULT
-            self.attributes.shader_variations.clear()
-
-    def _add_shader_groups(self, group_names: list[str]) -> set[str]:
-        """Adds parameters and textures from the specified groups. Returns used param names."""
-        used_params = set()
-        for group in group_names:
-            for param in self.shader.parameters.get(group, []):
-                self.add_shader_parameter(param)
-                used_params.add(param.name)
-            for texture in self.shader.textures.get(group, []):
-                self.add_shader_texture(texture)
-        for attr_name, attr_group in self.shader.vertex_attributes.items():
-            if attr_group in group_names:
-                self.attributes.required_vertex_attributes.add().name = attr_name
-        return used_params
-
-    def _cleanup_unused_params(self, used_params: set[str]) -> None:
-        """Remove any params not in the current used set."""
-        for param in list(self.dynamic_params.keys()):  # Use list to avoid runtime error
-            if param not in used_params:
-                del self.dynamic_params[param]
-
-    def update_shader(self) -> None:
-        self.clear_shader_data(clear_all=True)
-        attr = self.attributes
-        if not self.shader:
-            attr.shader_name = SHADER_DEFAULT  # Set to default to prevent errors in panels
-            return
-        attr.shader_game_version = "" if attr.use_custom_shaders else detect_fs_version(str(self.shader.path)) or ""
-
-        for variation in self.shader.variations:  # Add all variations to the collection
-            attr.shader_variations.add().name = variation
-        self._add_shader_groups(['base'])  # Always add the base group (default for all shaders)
-
-    def update_variation(self, shader_variation_name: str) -> None:
-        self.clear_shader_data()
-        if not self.shader:
-            self.attributes.shader_variation_name = SHADER_DEFAULT
-            return
-        groups = self.shader.variations.get(shader_variation_name) or ['base']
-        used_params = self._add_shader_groups(groups)
-        self._cleanup_unused_params(used_params)
-
-    def add_shader_parameter(self, parameter: ShaderParameter) -> None:
-        if parameter.name not in self.dynamic_params:  # Preserve existing param value when switching shader variations
-            self.dynamic_params[parameter.name] = parameter.default_value
-            ui = self.dynamic_params.id_properties_ui(parameter.name)
-            ui.clear()
-            ui.update(
-                default=parameter.default_value,
-                min=parameter.min_value,
-                max=parameter.max_value,
-                description=parameter.description,
-            )
-
-    def add_shader_texture(self, texture: ShaderTexture) -> None:
-        new_texture = self.attributes.shader_material_textures.add()
-        new_texture.name = texture.name
-        new_texture.default_source = texture.default_file
-        new_texture.template = texture.template
-        if (cached := self.cached_textures.get(new_texture.name)) and cached['source'] != new_texture.default_source:
-            new_texture.source = cached['source']
-
 
 classes = []
 
@@ -516,81 +430,6 @@ def draw_refraction_attributes(layout: bpy.types.UILayout, i3d_attributes: I3DMa
             i3d_attributes.property_unset('light_absorbance')
             i3d_attributes.property_unset('refraction_bump_scale')
             i3d_attributes.property_unset('refraction_with_ssr_data')
-
-
-DEBUG = True
-
-
-def _print(message: str) -> None:
-    if DEBUG:
-        print(message)
-
-
-@persistent
-def migrate_old_shader_format(file) -> None:
-    # Old -> new property names:
-    # source -> shader_name
-    # variation -> shader_variation_name
-    # shader_parameters -> shader_material_params
-    # shader_textures -> shader_material_textures
-    fs_data_path = get_fs_data_path()
-    if not file or not fs_data_path:
-        return
-    _print(f"[ShaderUpgrade] Handling old shader format for: {file}")
-
-    for mat in bpy.data.materials:
-        i3d_attr = mat.i3d_attributes
-        if not (old_source := i3d_attr.get('source')) or not old_source.endswith('.xml'):
-            continue  # No old source, nothing to do
-
-        old_shader_path = Path(bpy.path.abspath(old_source))
-        old_shader_stem = old_shader_path.stem
-        old_version = detect_fs_version(str(old_shader_path))
-        current_version = detect_fs_version(fs_data_path)
-        version_compatible = is_version_compatible(old_version, current_version)
-
-        if not old_shader_stem:
-            continue  # No shader, nothing to do
-
-        old_variation_name = ""
-        if (old_variation_index := i3d_attr.get('variation')) is not None and (
-            old_variations := i3d_attr.get('variations')
-        ) is not None:
-            if 0 <= old_variation_index < len(old_variations):
-                old_variation_name = old_variations[old_variation_index].get('name')
-            del i3d_attr['variation']  # Remove old variation index
-            del i3d_attr['variations']  # Remove old variations list
-
-        if any(old_shader_path == s.path for s in get_shader_dict().values()):
-            _print(f"[ShaderUpgrade] Found game shader: {old_shader_stem} through path match")
-            i3d_attr.shader_name = old_shader_stem
-        elif old_shader_stem in get_shader_dict():  # Check if the shader name matches any of the game shaders
-            # Special handling for incompatible vehicleShaders
-            if old_shader_stem == "vehicleShader" and not version_compatible:
-                _print("[ShaderUpgrade] Skipping vehicleShader")
-                # Store old variation name to be handled later
-                i3d_attr['temp_old_variation_name'] = old_variation_name
-                continue
-            # For all other game shaders, proceed
-            _print(f"[ShaderUpgrade] Found game shader: {old_shader_stem} by name. Old variation: {old_variation_name}")
-            i3d_attr.shader_name = old_shader_stem
-        elif old_shader_path.exists():  # We have to assume this is a custom shader
-            _print(f"[ShaderUpgrade] Found custom shader: {old_shader_stem} through path match to directory")
-            if old_shader_stem not in get_shader_dict(True):
-                shader_folder_item = bpy.context.scene.i3dio.custom_shader_folders.add()
-                shader_folder_item.name = old_shader_path.parent.stem
-                shader_folder_item.path = str(old_shader_path.parent)
-            i3d_attr.use_custom_shaders = True
-            i3d_attr.shader_name = old_shader_stem
-        else:  # No shader found
-            _print(f"[ShaderUpgrade] No shader found for: {old_shader_stem}")
-            continue  # No shader found, nothing to do
-        del i3d_attr['source']  # New shader is set, remove old source
-
-        is_incompatible_vehicle = old_shader_stem == "vehicleShader" and not version_compatible
-        migrate_variation(i3d_attr, old_variation_name, is_incompatible_vehicle)
-        migrate_material_parameters(i3d_attr)
-        migrate_material_textures(i3d_attr)
 
 
 def register():

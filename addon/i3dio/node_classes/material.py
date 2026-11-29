@@ -5,8 +5,8 @@ from bpy_extras.node_shader_utils import PrincipledBSDFWrapper, ShaderImageTextu
 
 from .. import utility, xml_i3d
 from ..i3d import I3D
-from ..ui.shader_parser import get_shader_dict
-from ..ui.shader_picker import SHADER_DEFAULT
+from ..shaders.manager import SHADER_DEFAULT
+from ..shaders.registry import get_shader_dict
 from .node import Node
 
 

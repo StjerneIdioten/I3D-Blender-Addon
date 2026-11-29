@@ -6,11 +6,11 @@ from bpy.props import EnumProperty, StringProperty
 from bpy.types import AddonPreferences
 
 from .. import __package__ as base_package
+from ..shaders.registry import populate_game_shaders
 from ..utility import ext_user_dir
 from .bit_mask_editor import get_bitmask_flags
 from .collision_data import populate_collision_cache
 from .material_templates import parse_templates
-from .shader_parser import populate_game_shaders
 
 
 class I3D_IO_AddonPreferences(AddonPreferences):
