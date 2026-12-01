@@ -348,7 +348,11 @@ def stored(
     return PropertyDefinition(rna=rna, requires=tuple(requires), tracking=tracking)
 
 
-def parse_hex_u32(value: object) -> int:
+class RecoverableConversionError(ValueError):
+    """Omit the attribute and report a warning at export time."""
+
+
+def parse_hex_u32(value: object, *, warn_on_range_error: bool = False) -> int:
     if not isinstance(value, str):
         raise TypeError(f"Expected a hexadecimal string, got {type(value).__name__}")
 
@@ -358,6 +362,7 @@ def parse_hex_u32(value: object) -> int:
         raise ValueError(f"{value!r} is not a valid hexadecimal value") from error
 
     if not 0 <= converted <= 0xFFFFFFFF:
-        raise ValueError(f"{value!r} is outside the unsigned 32-bit range")
+        error_type = RecoverableConversionError if warn_on_range_error else ValueError
+        raise error_type(f"{value!r} is outside the unsigned 32-bit range")
 
     return converted

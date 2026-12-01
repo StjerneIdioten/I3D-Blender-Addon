@@ -797,13 +797,13 @@ def handle_old_lod_distances(dummy):
                 lod_distance_values = [float(x) for x in current_lod.split()]
 
                 # Ensure the list has exactly 4 elements, padding with 0.0 for missing values
-                padded_length = len(lod_distance_values)
+                value_count = min(len(lod_distance_values), 4)
                 lod_distance_values = (lod_distance_values + [0.0] * 4)[:4]
                 lod_distance_values[0] = 0.0
 
                 # Each value (except the first) must be >= the previous one
                 # Only apply constraints to the original (unpadded) values
-                for i in range(1, padded_length):
+                for i in range(1, value_count):
                     if lod_distance_values[i] < lod_distance_values[i - 1]:
                         lod_distance_values[i] = lod_distance_values[i - 1]
 

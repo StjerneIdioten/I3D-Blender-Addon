@@ -1,3 +1,5 @@
+from functools import partial
+
 import bpy
 from bpy.props import (
     BoolProperty,
@@ -14,6 +16,8 @@ from ..constants import I3D_MAX
 from .schema import I3DSchema, TrackingDefinition, exported, parse_hex_u32, stored
 
 _UPDATING_COLLISION_PRESET = "_updating_collision_preset"
+# Preserve the legacy export warning for object masks outside the unsigned 32-bit range.
+_parse_object_mask = partial(parse_hex_u32, warn_on_range_error=True)
 
 
 def update_collision_preset_name(self, context):
@@ -119,7 +123,7 @@ class ObjectProperties:
         ),
         i3d_name='objectMask',
         i3d_default='0',
-        converter=parse_hex_u32,
+        converter=_parse_object_mask,
     )
     rigid_body_type = exported(
         EnumProperty(
@@ -162,7 +166,7 @@ class ObjectProperties:
         ),
         i3d_name='collisionFilterGroup',
         i3d_default='ff',
-        converter=parse_hex_u32,
+        converter=_parse_object_mask,
         requires=(rigid_body_type.not_equals('none'),),
     )
     collision_filter_mask = exported(
@@ -174,7 +178,7 @@ class ObjectProperties:
         ),
         i3d_name='collisionFilterMask',
         i3d_default='ff',
-        converter=parse_hex_u32,
+        converter=_parse_object_mask,
         requires=(rigid_body_type.not_equals('none'),),
     )
     compound = exported(
@@ -365,7 +369,7 @@ class ObjectProperties:
         ),
         i3d_name='weatherRequiredMask',
         i3d_default='0',
-        converter=parse_hex_u32,
+        converter=_parse_object_mask,
         requires=(use_parent.equals(False),),
     )
     weather_prevent_mask = exported(
@@ -377,7 +381,7 @@ class ObjectProperties:
         ),
         i3d_name='weatherPreventMask',
         i3d_default='0',
-        converter=parse_hex_u32,
+        converter=_parse_object_mask,
         requires=(use_parent.equals(False),),
     )
     viewer_spaciality_required_mask = exported(
@@ -388,7 +392,7 @@ class ObjectProperties:
         ),
         i3d_name='viewerSpacialityRequiredMask',
         i3d_default='0',
-        converter=parse_hex_u32,
+        converter=_parse_object_mask,
         requires=(use_parent.equals(False),),
     )
     viewer_spaciality_prevent_mask = exported(
@@ -399,7 +403,7 @@ class ObjectProperties:
         ),
         i3d_name='viewerSpacialityPreventMask',
         i3d_default='0',
-        converter=parse_hex_u32,
+        converter=_parse_object_mask,
         requires=(use_parent.equals(False),),
     )
     render_invisible = exported(

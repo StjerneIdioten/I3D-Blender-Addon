@@ -47,3 +47,49 @@ The builder refuses newer Blender versions, recreates the scene, and saves the
 `.blend` beside itself. It does not require the add-on to be installed. Keep its
 data definitions and the test expectations explicit so changes to the fixture
 are reviewable; update this description when its intended behavior changes.
+
+## Export: legacy object attributes
+
+`export/legacy_object_attributes.blend` was saved with **Blender 4.5.4 LTS**
+(`b3efe983cc58`) using the installed add-on built from
+`6680a35a66d954a6f4d9f6c53e55d97e4031bc27`, the parent of the object property
+extraction commit (`87ec82f`). The builder assigns values through that add-on's
+registered RNA properties. It reopens the saved file and writes
+`export/legacy_object_attributes.i3d` with the same add-on. The scene uses one
+triangle mesh, one plain material, and a point light without external assets.
+
+| Object | Persisted setup and behavior checked |
+| --- | --- |
+| `LODGroup` | Empty with LOD distances, clip distances, an object mask, and enabled visibility conditions and joint settings |
+| `InheritedGroup` | Empty with saved local visibility conditions and joint settings. Inheriting visibility and disabling the joint suppress those fields |
+| `StaticTree` | Static body with render visibility tracking, collision filters, restitution, and split UVs. Its stored compound flag is suppressed |
+| `DynamicBody` | Dynamic compound with collision filters and density. Its stored split type and UVs are suppressed |
+| `InactiveBody` | Mesh with rigid body type `none`. Its stored collision settings are suppressed |
+| `ManualLight` | Point light with manual visibility and a non-default clip distance |
+
+`tests/blender/export/object_attributes/test_legacy_saved_scene.py` checks the
+stored values, compares applicable object attributes with the reference, and
+checks that the new exporter omits inactive attributes. It then re-enables the
+requirements and checks that the original values export again. The reference
+contains the inactive attributes because the legacy exporter relied on UI panels
+to clear them.
+
+To regenerate both files from the repository root, use a detached worktree and
+a dedicated Blender profile:
+
+```powershell
+$blender45 = 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe'
+$legacy = '.worktrees/legacy-object-attributes'
+git worktree add --detach $legacy 6680a35a66d954a6f4d9f6c53e55d97e4031bc27
+
+Remove-Item Env:BLENDER_USER_CONFIG,Env:BLENDER_USER_SCRIPTS,Env:BLENDER_USER_EXTENSIONS -ErrorAction SilentlyContinue
+$env:BLENDER_USER_RESOURCES = "$PWD/.blender/tests/legacy-object-fixture/4.5"
+$buildDir = 'dist/legacy-object-fixture'
+New-Item -ItemType Directory -Force $buildDir | Out-Null
+& $blender45 --command extension build --source-dir "$legacy/addon/i3dio" --output-dir $buildDir
+& $blender45 --command extension install-file --repo user_default --enable "$buildDir/i3dio-0.0.0.zip"
+& $blender45 --background --factory-startup --python-exit-code 1 --python tests/fixtures/export/build_legacy_object_attributes.py
+
+Remove-Item Env:BLENDER_USER_RESOURCES
+git worktree remove $legacy
+```
