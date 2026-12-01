@@ -12,7 +12,7 @@ if "_MODULES" in locals():
             if '.' not in child_name:
                 globals().pop(child_name, None)
 
-from . import i3d_attributes, shaders, ui
+from . import collision_data, i3d_attributes, shaders, ui
 
 _MODULES = (
     i3d_attributes.mesh,
@@ -26,9 +26,10 @@ _MODULES = (
     ui.udim_to_mat_template,
     ui.exporter,
     ui.dds_exporter,
-    ui.collision_data,
+    collision_data,
     ui.bit_mask_editor,
     ui.presets,
+    i3d_attributes.object,
     ui.object,
     ui.user_attributes,
     ui.mesh,

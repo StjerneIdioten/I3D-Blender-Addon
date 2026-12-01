@@ -4,8 +4,6 @@ This module contains various small ui helper functions.
 
 from __future__ import annotations
 
-import re
-
 from ..i3d_attributes.resolve import UNAVAILABLE, ValueReader, make_value_reader, requirements_met
 
 
@@ -164,8 +162,3 @@ def _legacy_i3d_property(layout, attributes, attribute: str, obj):
     else:
         attrib_row = row.row()
         attrib_row.prop(attributes, attribute)
-
-
-def humanize_template(template: str) -> str:
-    """Converts a template name to a human-readable format."""
-    return re.sub(r'(?<=[a-z0-9])([A-Z])', r' \1', template.replace('_', ' ')).title()
