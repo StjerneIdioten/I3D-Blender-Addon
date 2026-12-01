@@ -13,8 +13,9 @@ from bpy.types import Operator, Panel
 
 from ..i3d_attributes.mesh import I3DNodeShapeAttributes
 from ..i3d_attributes.object import I3DNodeObjectAttributes
+from ..i3d_attributes.resolve import make_value_reader, requirements_met
 from . import light, presets
-from .helper_functions import i3d_property
+from .helper_functions import bit_mask_property, i3d_property
 
 classes = []
 
@@ -219,7 +220,7 @@ class I3D_IO_OT_set_split_type_preset(bpy.types.Operator):
     def execute(self, context):
         i3d_attributes = context.object.i3d_attributes
         if self.preset == "Default":
-            i3d_attributes.split_type = i3d_attributes.i3d_map['split_type']['default']
+            i3d_attributes.split_type = i3d_attributes.bl_rna.properties['split_type'].default
             return {'FINISHED'}
         preset = SPLIT_TYPE_PRESETS.get(self.preset, {})
         i3d_attributes.split_type = preset['split_type']
@@ -269,12 +270,7 @@ class I3D_IO_PT_object_attributes(Panel):
         i3d_property(layout, i3d_attributes, 'visibility', obj)
         i3d_property(layout, i3d_attributes, 'clip_distance', obj)
         i3d_property(layout, i3d_attributes, 'min_clip_distance', obj)
-        row = layout.row(align=True)
-        i3d_property(row, i3d_attributes, 'object_mask', obj)
-        op = row.operator('i3dio.bit_mask_editor', text="", icon='THREE_DOTS')
-        op.target_prop = 'object_mask'
-        op.layout_mode = 'VERTICAL'
-        op.dialog_width = 1000
+        bit_mask_property(layout, i3d_attributes, 'object_mask', obj, layout_mode='VERTICAL', dialog_width=1000)
 
         layout.separator(type='LINE')
         box = layout.box()
@@ -300,95 +296,69 @@ class I3D_IO_PT_object_attributes(Panel):
         draw_visibility_condition_attributes(layout, i3d_attributes)
 
 
-def unset_properties(i3d_attributes: bpy.types.PropertyGroup, props: tuple) -> None:
-    for prop in props:
-        i3d_attributes.property_unset(prop)
-
-
 def draw_rigid_body_attributes(layout: bpy.types.UILayout, i3d_attributes: bpy.types.PropertyGroup) -> None:
-    unset_props = (
-        'compound',
-        'collision',
-        'collision_preset_name',
-        'collision_filter_group',
-        'collision_filter_mask',
-        'trigger',
-        'restitution',
-        'static_friction',
-        'dynamic_friction',
-        'linear_damping',
-        'angular_damping',
-        'density',
-        'solver_iteration_count',
-        'split_type',
-        'split_uvs',
-    )
-
-    is_static = i3d_attributes.rigid_body_type == 'static'
+    obj = i3d_attributes.id_data
+    schema = I3DNodeObjectAttributes.i3d_schema
+    read_value = make_value_reader(i3d_attributes, schema, owner=obj)
     header, panel = layout.panel('i3d_rigid_body_panel', default_closed=False)
     header.label(text="Rigidbody")
     if panel:
-        panel.prop(i3d_attributes, 'rigid_body_type')
-
-        if i3d_attributes.rigid_body_type == 'none':
-            unset_properties(i3d_attributes, unset_props)
+        i3d_property(panel, i3d_attributes, 'rigid_body_type', obj, read_value=read_value)
+        if not requirements_met('collision', schema, read_value):
             return
 
-        row_compound = panel.row()
-        row_compound.prop(i3d_attributes, 'compound')
-        if i3d_attributes.rigid_body_type in ('static', 'compoundChild'):
-            row_compound.enabled = False
-            i3d_attributes.property_unset('compound')
-
-        panel.prop(i3d_attributes, 'collision')
-        panel.prop(i3d_attributes, 'trigger')
+        for prop in ('compound', 'collision', 'trigger'):
+            i3d_property(panel, i3d_attributes, prop, obj, read_value=read_value)
 
         col_filter_header, col_filter_panel = panel.panel('i3d_collision_filter', default_closed=False)
         col_filter_header.label(text="Collision Filter")
         if col_filter_panel:
-            col_filter_panel.prop(i3d_attributes, 'collision_preset_name', text="Preset", icon='PRESET')
-            row = col_filter_panel.row()
-            row.prop(i3d_attributes, 'collision_filter_group')
-            op = row.operator('i3dio.bit_mask_editor', text="", icon='THREE_DOTS')
-            op.target_prop = 'collision_filter_group'
-            op.layout_mode = 'VERTICAL'
-            op.dialog_width = 890
-            row = col_filter_panel.row()
-            row.prop(i3d_attributes, 'collision_filter_mask')
-            op = row.operator('i3dio.bit_mask_editor', text="", icon='THREE_DOTS')
-            op.target_prop = 'collision_filter_mask'
-            op.layout_mode = 'VERTICAL'
-            op.dialog_width = 890
+            i3d_property(
+                col_filter_panel,
+                i3d_attributes,
+                'collision_preset_name',
+                obj,
+                read_value=read_value,
+                text="Preset",
+                icon='PRESET',
+            )
+            for prop in ('collision_filter_group', 'collision_filter_mask'):
+                bit_mask_property(
+                    col_filter_panel,
+                    i3d_attributes,
+                    prop,
+                    obj,
+                    read_value=read_value,
+                    layout_mode='VERTICAL',
+                    dialog_width=890,
+                )
 
-        panel.prop(i3d_attributes, 'restitution')
-        panel.prop(i3d_attributes, 'static_friction')
-        panel.prop(i3d_attributes, 'dynamic_friction')
-        panel.prop(i3d_attributes, 'linear_damping')
-        panel.prop(i3d_attributes, 'angular_damping')
-        panel.prop(i3d_attributes, 'density')
-        panel.prop(i3d_attributes, 'solver_iteration_count')
+        for prop in (
+            'restitution',
+            'static_friction',
+            'dynamic_friction',
+            'linear_damping',
+            'angular_damping',
+            'density',
+            'solver_iteration_count',
+        ):
+            i3d_property(panel, i3d_attributes, prop, obj, read_value=read_value)
 
-        # Split Type Panel
         header, panel = panel.panel('i3d_split_type_panel', default_closed=True)
         header.label(text="Split Type")
         header.emboss = 'NONE'
         header.menu(I3D_IO_MT_split_type_presets.bl_idname, icon='PRESET', text="")
-        header.enabled = is_static
+        header.enabled = requirements_met('split_type', schema, read_value)
         if panel:
             panel.use_property_split = False
-            panel.prop(i3d_attributes, 'split_type')
-            panel.enabled = is_static
+            i3d_property(panel, i3d_attributes, 'split_type', obj, read_value=read_value)
             col = panel.column(align=True)
             grid_split_uvs = col.grid_flow(row_major=True, columns=2, align=True)
-            grid_split_uvs.prop(i3d_attributes, 'split_uvs', index=0, text="Min U")
-            grid_split_uvs.prop(i3d_attributes, 'split_uvs', index=1, text="Min V")
-            grid_split_uvs.prop(i3d_attributes, 'split_uvs', index=2, text="Max U")
-            grid_split_uvs.prop(i3d_attributes, 'split_uvs', index=3, text="Max V")
-            col.prop(i3d_attributes, 'split_uvs', index=4, text="UV World Scale")
-
-            if i3d_attributes.split_type == 0 or not is_static:
-                unset_properties(i3d_attributes, ('split_uvs', 'split_type'))
-                col.enabled = False
+            for index, label in enumerate(('Min U', 'Min V', 'Max U', 'Max V')):
+                i3d_property(
+                    grid_split_uvs, i3d_attributes, 'split_uvs', obj, read_value=read_value, index=index, text=label
+                )
+            i3d_property(col, i3d_attributes, 'split_uvs', obj, read_value=read_value, index=4, text="UV World Scale")
 
 
 def draw_visibility_condition_attributes(layout: bpy.types.UILayout, i3d_attributes: bpy.types.PropertyGroup) -> None:
@@ -404,9 +374,8 @@ def draw_visibility_condition_attributes(layout: bpy.types.UILayout, i3d_attribu
         'render_invisible',
         'visible_shader_parameter',
     )
-
-    use_parent = i3d_attributes.use_parent
-    # layout.use_property_split = False
+    obj = i3d_attributes.id_data
+    read_value = make_value_reader(i3d_attributes, I3DNodeObjectAttributes.i3d_schema, owner=obj)
     header, panel = layout.panel('i3d_visibility_condition_panel', default_closed=True)
     header.use_property_split = False
     header.prop(i3d_attributes, 'use_parent', text="")
@@ -414,18 +383,18 @@ def draw_visibility_condition_attributes(layout: bpy.types.UILayout, i3d_attribu
     if panel:
         panel.use_property_split = True
         for prop in props:
-            row = panel.row()
-            row.prop(i3d_attributes, prop)
             if prop.endswith('_mask'):
-                op = row.operator('i3dio.bit_mask_editor', text="", icon='THREE_DOTS')
-                op.target_prop = prop
-                op.layout_mode = 'VERTICAL'
-                op.dialog_width = 375 if prop.startswith("weather_") else 677
-
-            row.enabled = not use_parent
-
-        if use_parent:
-            unset_properties(i3d_attributes, props)
+                bit_mask_property(
+                    panel,
+                    i3d_attributes,
+                    prop,
+                    obj,
+                    read_value=read_value,
+                    layout_mode='VERTICAL',
+                    dialog_width=375 if prop.startswith('weather_') else 677,
+                )
+            else:
+                i3d_property(panel, i3d_attributes, prop, obj, read_value=read_value)
 
 
 def draw_joint_attributes(layout: bpy.types.UILayout, i3d_attributes: bpy.types.PropertyGroup) -> None:
@@ -444,18 +413,15 @@ def draw_joint_attributes(layout: bpy.types.UILayout, i3d_attributes: bpy.types.
         'joint_break_force',
         'joint_break_torque',
     )
-
+    obj = i3d_attributes.id_data
+    read_value = make_value_reader(i3d_attributes, I3DNodeObjectAttributes.i3d_schema, owner=obj)
     header, panel = layout.panel('i3d_joint_panel', default_closed=True)
     header.use_property_split = False
     header.prop(i3d_attributes, 'joint', text="")
     header.label(text="Joint")
     if panel:
-        panel.enabled = i3d_attributes.joint
         for prop in props:
-            panel.prop(i3d_attributes, prop)
-
-        if not i3d_attributes.joint:
-            unset_properties(i3d_attributes, props)
+            i3d_property(panel, i3d_attributes, prop, obj, read_value=read_value)
 
 
 def draw_level_of_detail_attributes(
@@ -735,6 +701,63 @@ class I3D_IO_PT_Object_Presets(presets.PresetPanel, Panel):
                 return subdir
 
 
+# Presets save configured values, including temporarily inapplicable properties.
+_OBJECT_PRESET_PROPERTIES = {
+    'ALL': (
+        'locked_group',
+        'clip_distance',
+        'min_clip_distance',
+        'object_mask',
+    ),
+    'MESH': (
+        'rigid_body_type',
+        'collision',
+        'collision_filter_group',
+        'collision_filter_mask',
+        'compound',
+        'trigger',
+        'restitution',
+        'static_friction',
+        'dynamic_friction',
+        'linear_damping',
+        'angular_damping',
+        'density',
+        'solver_iteration_count',
+        'split_type',
+        'split_uvs',
+    ),
+    'EMPTY': (
+        'lod_distances',
+        'lod_blending',
+        'use_parent',
+        'minute_of_day_start',
+        'minute_of_day_end',
+        'day_of_year_start',
+        'day_of_year_end',
+        'weather_required_mask',
+        'weather_prevent_mask',
+        'viewer_spaciality_required_mask',
+        'viewer_spaciality_prevent_mask',
+        'render_invisible',
+        'visible_shader_parameter',
+        'joint',
+        'projection',
+        'projection_distance',
+        'projection_angle',
+        'x_axis_drive',
+        'y_axis_drive',
+        'z_axis_drive',
+        'drive_position',
+        'drive_force_limit',
+        'drive_spring',
+        'drive_damping',
+        'breakable_joint',
+        'joint_break_force',
+        'joint_break_torque',
+    ),
+}
+
+
 @register
 class I3D_IO_OT_Object_Add_Preset(AddPresetBase, Operator):
     bl_idname = "i3dio.add_object_preset"
@@ -743,11 +766,8 @@ class I3D_IO_OT_Object_Add_Preset(AddPresetBase, Operator):
 
     @property
     def preset_values(self):
-        base_values = [
-            f"bpy.context.object.i3d_attributes.{name}"
-            for name, attributes in I3DNodeObjectAttributes.i3d_map.items()
-            if attributes.get('preset_group', None) in ['ALL', bpy.context.object.type]
-        ]
+        names = _OBJECT_PRESET_PROPERTIES['ALL'] + _OBJECT_PRESET_PROPERTIES.get(bpy.context.object.type, ())
+        base_values = [f"bpy.context.object.i3d_attributes.{name}" for name in names]
         match bpy.context.object.type:
             case 'MESH':
                 base_values.extend(
@@ -779,7 +799,7 @@ def handle_old_lod_distances(dummy):
                 # Ensure the list has exactly 4 elements, padding with 0.0 for missing values
                 padded_length = len(lod_distance_values)
                 lod_distance_values = (lod_distance_values + [0.0] * 4)[:4]
-                lod_distance_values[0] = I3DNodeObjectAttributes.i3d_map['lod_distances']['default'][0]
+                lod_distance_values[0] = 0.0
 
                 # Each value (except the first) must be >= the previous one
                 # Only apply constraints to the original (unpadded) values
