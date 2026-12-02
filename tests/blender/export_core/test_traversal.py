@@ -58,7 +58,7 @@ def _hierarchy(ir):
 def test_scene_scope_traverses_nested_collections_and_orders_roots(
     empty_scene, make_export_context, keep_collections, expected
 ):
-    from bl_ext.user_default.i3dio.export_core.ir import NodeKind, SourceKind
+    from bl_ext.user_default.i3dio.export_core.ir.node import NodeKind, SourceKind
     from bl_ext.user_default.i3dio.export_core.pipeline import run_export
     from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
 
