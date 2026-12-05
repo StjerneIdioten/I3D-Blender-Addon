@@ -108,7 +108,11 @@ class MaterialProperties:
             description="Enable refraction for this material (e.g., glass, water effects)",
             default=False,
         ),
-        requires=(shader_name.one_of("exhaustShader", "oceanShader", "precipitionShader", "waterfallShader"),),
+        requires=(
+            shader_name.one_of(
+                "exhaustShader", "oceanShader", "precipitationShader", "puddleShader", "waterfallShader"
+            ),
+        ),
     )
     refraction_type = exported(
         EnumProperty(
