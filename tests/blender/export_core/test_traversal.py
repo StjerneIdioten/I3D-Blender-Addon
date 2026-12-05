@@ -99,6 +99,100 @@ def test_collection_scope_starts_at_the_contents_of_the_requested_collection(emp
     assert _hierarchy(ctx.ir) == [("ScopedRoot", None), ("ScopedChild", "ScopedRoot")]
 
 
+@pytest.mark.parametrize(
+    ("keep_collections", "expected"),
+    [
+        pytest.param(
+            True,
+            [
+                ("Nested", None),
+                ("InsideChild", "Nested"),
+                ("InsideParent", None),
+                ("CrossCollectionChild", "InsideParent"),
+            ],
+            id="collection-transform-groups",
+        ),
+        pytest.param(
+            False,
+            [("InsideChild", None), ("InsideParent", None), ("CrossCollectionChild", "InsideParent")],
+            id="flattened-collections",
+        ),
+    ],
+)
+def test_collection_scope_uses_membership_on_both_sides_of_a_parent_link(
+    empty_scene, make_export_context, keep_collections, expected
+):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
+
+    scoped = _collection("Scoped", parent=empty_scene.collection)
+    nested = _collection("Nested", parent=scoped)
+    outside = _collection("Outside", parent=empty_scene.collection)
+    inside_parent = _empty(scoped, "InsideParent")
+    outside_parent = _empty(outside, "OutsideParent")
+    _empty(outside, "OutsideChild", parent=inside_parent)
+    _empty(nested, "InsideChild", parent=outside_parent)
+    _empty(nested, "CrossCollectionChild", parent=inside_parent)
+    ctx = make_export_context(keep_collections_as_transformgroups=keep_collections)
+
+    run_export(ctx, CollectionScope(scoped))
+
+    assert _hierarchy(ctx.ir) == expected
+
+
+def test_collection_scope_uses_the_nearest_member_ancestor_when_a_parent_is_outside(empty_scene, make_export_context):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
+
+    scoped = _collection("Scoped", parent=empty_scene.collection)
+    outside = _collection("Outside", parent=empty_scene.collection)
+    root = _empty(scoped, "Root")
+    gap = _empty(outside, "Gap", parent=root)
+    _empty(scoped, "Child10", parent=gap)
+    _empty(scoped, "Child2", parent=root)
+    ctx = make_export_context()
+
+    run_export(ctx, CollectionScope(scoped))
+
+    assert _hierarchy(ctx.ir) == [("Root", None), ("Child2", "Root"), ("Child10", "Root")]
+
+
+def test_collection_scope_still_prunes_a_branch_at_an_excluded_out_of_scope_ancestor(empty_scene, make_export_context):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
+
+    scoped = _collection("Scoped", parent=empty_scene.collection)
+    outside = _collection("Outside", parent=empty_scene.collection)
+    root = _empty(scoped, "Root")
+    excluded = _empty(outside, "Excluded", parent=root)
+    excluded.i3d_attributes.exclude_from_export = True
+    _empty(scoped, "Pruned", parent=excluded)
+    _empty(scoped, "Kept", parent=root)
+    ctx = make_export_context()
+
+    run_export(ctx, CollectionScope(scoped))
+
+    assert _hierarchy(ctx.ir) == [("Root", None), ("Kept", "Root")]
+
+
+def test_scene_scope_uses_scene_membership_on_both_sides_of_a_parent_link(empty_scene, make_export_context):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
+
+    master = empty_scene.collection
+    other_scene = bpy.data.scenes.new("OtherScene")
+    parent = _empty(master, "Parent")
+    other_parent = _empty(other_scene.collection, "OtherParent")
+    _empty(other_scene.collection, "OtherChild", parent=parent)
+    _empty(master, "InsideChild", parent=other_parent)
+    _empty(master, "OrdinaryChild", parent=parent)
+    ctx = make_export_context()
+
+    run_export(ctx, CollectionScope(master))
+
+    assert _hierarchy(ctx.ir) == [("InsideChild", None), ("Parent", None), ("OrdinaryChild", "Parent")]
+
+
 def test_scene_scope_preserves_parenting_between_objects_in_different_collections(empty_scene, make_export_context):
     from bl_ext.user_default.i3dio.export_core.pipeline import run_export
     from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
@@ -165,6 +259,98 @@ def test_object_scope_treats_a_child_of_an_out_of_scope_parent_as_a_root(
     assert _hierarchy(ctx.ir) == [("SelectedChild", None)]
 
 
+def test_include_children_builds_one_file_wide_lookup_for_all_roots(empty_scene, make_export_context, monkeypatch):
+    from bl_ext.user_default.i3dio.export_core import traverse
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import ObjectScope
+
+    other_scene = bpy.data.scenes.new("OtherScene")
+    first = _empty(empty_scene.collection, "Root2")
+    second = _empty(empty_scene.collection, "Root10")
+    other_scene_child = _empty(other_scene.collection, "OtherSceneChild", parent=first)
+    unlinked_child = bpy.data.objects.new("UnlinkedChild", None)
+    unlinked_child.parent = other_scene_child
+    _empty(empty_scene.collection, "OrdinaryChild", parent=second)
+    _empty(empty_scene.collection, "UnselectedRoot")
+
+    build_lookup = traverse._direct_children_by_parent
+    build_count = 0
+
+    def count_lookup():
+        nonlocal build_count
+        build_count += 1
+        return build_lookup()
+
+    monkeypatch.setattr(traverse, "_direct_children_by_parent", count_lookup)
+    ctx = make_export_context()
+    run_export(ctx, ObjectScope((second, unlinked_child, first), include_children=True))
+
+    assert build_count == 1
+    assert _hierarchy(ctx.ir) == [
+        ("Root2", None),
+        ("OtherSceneChild", "Root2"),
+        ("UnlinkedChild", "OtherSceneChild"),
+        ("Root10", None),
+        ("OrdinaryChild", "Root10"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        pytest.param("collection", [("Root", None), ("Child", "Root")], id="collection"),
+        pytest.param("selected-only", [("Root", None)], id="selected-only"),
+        pytest.param("empty-selection", [], id="empty-selection"),
+        pytest.param("excluded-root", [], id="excluded-root"),
+    ],
+)
+def test_reverse_lookup_is_skipped_without_descendant_discovery(
+    empty_scene, make_export_context, monkeypatch, mode, expected
+):
+    from bl_ext.user_default.i3dio.export_core import traverse
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import CollectionScope, ObjectScope
+
+    def unexpected_lookup():
+        pytest.fail("This scope should not build a file-wide parent lookup")
+
+    monkeypatch.setattr(traverse, "_direct_children_by_parent", unexpected_lookup)
+    master = empty_scene.collection
+    root = _empty(master, "Root")
+    _empty(master, "Child", parent=root)
+    root.i3d_attributes.exclude_from_export = mode == "excluded-root"
+    scopes = {
+        "collection": CollectionScope(master),
+        "selected-only": ObjectScope((root,)),
+        "empty-selection": ObjectScope((), include_children=True),
+        "excluded-root": ObjectScope((root,), include_children=True),
+    }
+    ctx = make_export_context()
+
+    run_export(ctx, scopes[mode])
+
+    assert _hierarchy(ctx.ir) == expected
+
+
+def test_include_children_preserves_root_selection_across_an_excluded_branch(empty_scene, make_export_context):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import ObjectScope
+
+    master = empty_scene.collection
+    root = _empty(master, "Root")
+    excluded = _empty(master, "Excluded", parent=root)
+    excluded.i3d_attributes.exclude_from_export = True
+    leaf = _empty(master, "Leaf", parent=excluded)
+
+    selected_root_and_leaf = make_export_context()
+    run_export(selected_root_and_leaf, ObjectScope((root, leaf), include_children=True))
+    assert _hierarchy(selected_root_and_leaf.ir) == [("Root", None)]
+
+    selected_leaf_only = make_export_context()
+    run_export(selected_leaf_only, ObjectScope((leaf,), include_children=True))
+    assert _hierarchy(selected_leaf_only.ir) == [("Leaf", None)]
+
+
 def test_scene_scope_excludes_a_flagged_object_and_its_descendants(empty_scene, make_export_context):
     from bl_ext.user_default.i3dio.export_core.pipeline import run_export
     from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
@@ -213,6 +399,34 @@ def test_collection_instances_expand_the_same_source_into_distinct_subtrees(empt
         assert ctx.ir.children_ids(nested_id) == (member_id,)
 
 
+@pytest.mark.parametrize("mode", ["scene", "include-children"])
+def test_collection_instance_has_both_instanced_contents_and_ordinary_children(empty_scene, make_export_context, mode):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import CollectionScope, ObjectScope
+
+    master = empty_scene.collection
+    source = _collection("Source")
+    member = _empty(source, "InstancedMember")
+    instance = _empty(master, "Instance")
+    instance.instance_type = "COLLECTION"
+    instance.instance_collection = source
+    _empty(master, "OrdinaryChild", parent=instance)
+    _empty(master, "SceneOnly", parent=member)
+    ctx = make_export_context()
+    scope = CollectionScope(master) if mode == "scene" else ObjectScope((instance,), include_children=True)
+
+    run_export(ctx, scope)
+
+    expected = [
+        ("Instance", None),
+        ("InstancedMember", "Instance"),
+        ("OrdinaryChild", "Instance"),
+    ]
+    if mode == "scene":
+        expected.append(("SceneOnly", None))
+    assert _hierarchy(ctx.ir) == expected
+
+
 def test_repeated_scene_traversal_preserves_ids_and_hierarchy(empty_scene, make_export_context):
     from bl_ext.user_default.i3dio.export_core.pipeline import run_export
     from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
@@ -221,6 +435,8 @@ def test_repeated_scene_traversal_preserves_ids_and_hierarchy(empty_scene, make_
     parent = _empty(master, "Parent")
     _empty(master, "Child10", parent=parent)
     _empty(master, "Child2", parent=parent)
+    # Link Child02 after Child2 to exercise a tie in the natural sibling sort.
+    _empty(master, "Child02", parent=parent)
     scope = CollectionScope(master)
 
     first = make_export_context()
@@ -234,6 +450,7 @@ def test_repeated_scene_traversal_preserves_ids_and_hierarchy(empty_scene, make_
         == _hierarchy(second.ir)
         == [
             ("Parent", None),
+            ("Child02", "Parent"),
             ("Child2", "Parent"),
             ("Child10", "Parent"),
         ]
@@ -241,6 +458,32 @@ def test_repeated_scene_traversal_preserves_ids_and_hierarchy(empty_scene, make_
     assert [(node.id, node.parent_id) for node in first.ir.iter_nodes()] == [
         (node.id, node.parent_id) for node in second.ir.iter_nodes()
     ]
+
+
+@pytest.mark.parametrize("mode", ["scene", "include-children", "selected-only"])
+def test_scope_preserves_sibling_order_for_case_only_sort_ties(empty_scene, make_export_context, mode):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import CollectionScope, ObjectScope
+
+    master = empty_scene.collection
+    parent = _empty(master, "Parent")
+    lowercase = bpy.data.objects.new("part2", None)
+    uppercase = _empty(master, "Part2", parent=parent)
+    master.objects.link(lowercase)
+    lowercase.parent = parent
+    ctx = make_export_context()
+    if mode == "selected-only":
+        scope = ObjectScope((parent, uppercase, lowercase))
+        expected = [uppercase.name, lowercase.name]
+    else:
+        scope = CollectionScope(master) if mode == "scene" else ObjectScope((parent,), include_children=True)
+        expected = [child.name for child in parent.children]
+
+    run_export(ctx, scope)
+
+    (parent_id,) = ctx.ir.node_ids_for(parent)
+    child_names = [ctx.ir.scene_nodes[node_id].name for node_id in ctx.ir.children_ids(parent_id)]
+    assert child_names == expected
 
 
 def test_export_pipeline_builds_ir_before_running_default_validation(empty_scene, make_export_context):
