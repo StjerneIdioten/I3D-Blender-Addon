@@ -6,13 +6,13 @@ from collections import defaultdict
 
 import bpy
 
+from ..shaders.migration import migrate_and_apply_parameters, migrate_material_textures, migrate_variation
 from .material_templates import (
     apply_template_to_material,
     brand_name_from_color,
     ensure_base_color_texture,
     get_template_by_name,
 )
-from .shader_migration_utils import migrate_and_apply_parameters, migrate_material_textures, migrate_variation
 
 # UDIM tile index to material template mapping.
 # key[1] = colorMask variations with colorMatN

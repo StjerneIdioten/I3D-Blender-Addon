@@ -215,3 +215,8 @@ def get_fs_data_path(as_path: bool = False) -> str | Path:
     if as_path:
         return Path(fs_data_path)
     return fs_data_path
+
+
+def humanize_template(template: str) -> str:
+    """Converts a template name to a human-readable format."""
+    return re.sub(r'(?<=[a-z0-9])([A-Z])', r' \1', template.replace('_', ' ')).title()

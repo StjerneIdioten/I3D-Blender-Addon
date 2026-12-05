@@ -22,7 +22,7 @@ class I3DShaderFolderEntry(bpy.types.PropertyGroup):
     )
 
     def update_path(self, _context):
-        from .shader_parser import populate_custom_shaders
+        from ..shaders.registry import populate_custom_shaders
 
         populate_custom_shaders()
 
