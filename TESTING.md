@@ -92,12 +92,20 @@ python -m ruff check tests
 python -m ruff format --check tests
 ```
 
+## Local exporter benchmarks
+
+The benchmark runner measures exporter workloads separately from the functional
+test suite. See the [benchmark guide](tests/benchmarks/README.md) for setup,
+workload selection, and result comparisons.
+
 ## Test layout
 
 Organize tests by runtime, then feature, then behavior:
 
 ```text
 tests/
+  benchmarks/
+    README.md                   # Local benchmark usage and workload notes
   blender/
     conftest.py                 # Fixtures shared across all Blender features
     export/
@@ -120,15 +128,17 @@ tests/
       mesh_hierarchy.blend
       build_mesh_hierarchy.py   # Regenerate with Blender 4.5
     README.md
+  unit/
+    test_benchmark_report.py   # Comparison rules with synthetic benchmark JSON
   run_blender.py
 ```
 
 The Blender runner discovers every `test_*.py` file under `tests/blender/`,
 including new subdirectories, without a test list or runner changes. Pytest uses
 `importlib` import mode so separate feature folders can reuse filenames safely.
-Add `tests/unit/` when we have Blender-independent tests.
-Run those directly with `python -m pytest tests/unit` in the venv. Blender fixtures
-are scoped to `tests/blender/conftest.py`, so they do not affect pure-Python tests.
+Run the Blender-independent tests from the repository root with
+`python -m pytest tests/unit` in the venv. Blender fixtures apply only under
+`tests/blender/`.
 
 To list the available tests and their full selectable paths:
 
@@ -251,6 +261,12 @@ module identifies the tests package instead and must not be used for this lookup
 
 ## Failure diagnostics
 
+On Windows, Blender 5.2.2 can intermittently print
+`Windows fatal exception: access violation` during the functional suite. The
+same diagnostic appeared on the pre-benchmark revision `6680a35`, where all
+21 tests passed and Blender exited with status 0. Check both the final pytest
+summary and Blender's exit status when interpreting this diagnostic.
+
 GitHub Actions keeps a `blender-<matrix.version>-failure` artifact when a test run
 fails. It contains the Blender console log, a JUnit report, and pytest's
 temporary files, including any generated I3D files and export logs. Jobs have a
@@ -265,6 +281,9 @@ New-Item -ItemType Directory -Force tests/.results | Out-Null
 
 `tests/.results/` is ignored by Git. `--basetemp` replaces the contents of its
 temporary directory on each run; copy any diagnostics you want to keep first.
+For routine successful tests, the terminal summary is usually sufficient.
+Keep named benchmark JSON baselines under `tests/.results/benchmarks/` when
+clearing disposable test logs and temporary exports.
 
 ## Writing tests
 
