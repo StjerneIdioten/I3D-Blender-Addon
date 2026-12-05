@@ -29,8 +29,7 @@ class File(Node):
     def __init__(self, id_: int, i3d: I3D, filepath: str):
         self.blender_path = filepath  # This should be supplied as the normal blender relative path
         self.resolved_path: Path | None = None
-        self.file_name = bpy.path.display_name_from_filepath(self.blender_path)
-        self.file_extension = Path(self.blender_path).suffix
+        self.file_name = bpy.path.basename(self.blender_path)
         self._xml_element = None
         super().__init__(id_, i3d, None)
 
@@ -48,7 +47,7 @@ class File(Node):
 
     # The log gets to scrambled if files are referred by their full path, so just use the filename instead
     def _set_logging_output_name_field(self):
-        return addon_logging.get_export_logger_for(self, object_name=self.file_name + self.file_extension)
+        return addon_logging.get_export_logger_for(self, object_name=self.file_name)
 
     def _create_xml_element(self):
         # In files, the node name attribute (filename) is also the path to the file. So this needs to be resolved
@@ -104,11 +103,11 @@ class File(Node):
         match self.i3d.settings.get('file_structure', 'MODHUB'):
             case 'FLAT':
                 self.logger.debug("will be copied using the 'FLAT' hierarchy structure")
-                self.resolved_path = Path(f"{self.file_name}{self.file_extension}")
+                self.resolved_path = Path(source_path.name)
                 write_path_full = i3d_folder / self.resolved_path
             case 'MODHUB':
                 self.logger.debug("will be copied using the 'MODHUB' hierarchy structure")
-                self.resolved_path = Path(type(self).MODHUB_FOLDER) / f"{self.file_name}{self.file_extension}"
+                self.resolved_path = Path(type(self).MODHUB_FOLDER) / source_path.name
                 write_path_full = i3d_folder / self.resolved_path
             case 'BLENDER':
                 self.logger.debug("will be copied using the 'BLENDER' hierarchy structure")
