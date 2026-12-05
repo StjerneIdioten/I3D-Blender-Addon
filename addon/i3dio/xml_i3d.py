@@ -12,6 +12,7 @@ from idprop.types import IDPropertyArray
 
 from . import addon_logging, utility
 from .i3d_attributes.resolve import resolve_attributes
+from .i3d_attributes.schema import RecoverableConversionError
 
 logger = addon_logging.get_logger(__name__)
 
@@ -225,7 +226,8 @@ def write_i3d_properties(obj, property_group, elements) -> None:
     logger.info("Writing non-default properties from property group: %r", type(property_group).__name__)
 
     def report_error(source: str, error: Exception) -> None:
-        logger.error("Could not resolve I3D property %r: %s", source, error)
+        log = logger.warning if isinstance(error, RecoverableConversionError) else logger.error
+        log("Could not resolve I3D property %r: %s", source, error)
 
     properties_written = 0
 

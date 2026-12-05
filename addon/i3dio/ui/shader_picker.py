@@ -11,8 +11,8 @@ from ..i3d_attributes.resolve import make_value_reader, requirements_met
 from ..shaders.manager import SHADER_DEFAULT
 from ..shaders.migration import detect_fs_version
 from ..shaders.registry import get_shader_dict
-from ..utility import get_fs_data_path
-from .helper_functions import humanize_template, i3d_property
+from ..utility import get_fs_data_path, humanize_template
+from .helper_functions import i3d_property
 from .material_templates import TEMPLATES_GROUP_NAMES
 
 

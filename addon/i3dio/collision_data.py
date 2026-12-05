@@ -3,9 +3,8 @@ from collections import namedtuple
 import bpy
 from bpy.app.handlers import load_post, persistent
 
-from .. import addon_logging, xml_i3d
-from ..utility import get_fs_data_path
-from .helper_functions import humanize_template
+from . import addon_logging
+from .utility import get_fs_data_path, humanize_template
 
 logger = addon_logging.get_logger("collision_data")
 
@@ -53,6 +52,8 @@ def compute_bitmask(flags: list[str], flag_dict: dict[str, int]) -> int:
 
 def parse_collision_mask_flags(filepath) -> None:
     """Parse collisionMaskFlags.xml to populate flags and presets"""
+    from . import xml_i3d
+
     tree = xml_i3d.parse(filepath)
     if tree is None:
         logger.error(f"Failed to parse {filepath}")
@@ -96,6 +97,8 @@ def parse_collision_mask_flags(filepath) -> None:
 
 def parse_collision_mask_rules(filepath) -> None:
     """Parse collisionMaskConversionRules.xml to populate conversion rules"""
+    from . import xml_i3d
+
     if (tree := xml_i3d.parse(filepath)) is None:
         logger.error(f"Failed to parse {filepath}")
         return None

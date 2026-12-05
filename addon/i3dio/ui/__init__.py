@@ -7,7 +7,6 @@ predictable.
 from . import (
     addon_preferences,
     bit_mask_editor,
-    collision_data,
     dds_exporter,
     exporter,
     helper_functions,
@@ -25,7 +24,6 @@ from . import (
 __all__ = [
     "addon_preferences",
     "bit_mask_editor",
-    "collision_data",
     "dds_exporter",
     "exporter",
     "helper_functions",

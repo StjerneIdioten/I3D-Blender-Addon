@@ -11,8 +11,7 @@ import bpy.utils.previews
 from bpy_extras.node_shader_utils import PrincipledBSDFWrapper
 
 from .. import addon_logging, xml_i3d
-from ..utility import get_fs_data_path
-from .helper_functions import humanize_template
+from ..utility import get_fs_data_path, humanize_template
 
 logger = addon_logging.get_logger(__name__)
 

@@ -1,0 +1,35 @@
+<?xml version='1.0' encoding='iso-8859-1'?>
+<i3D name="legacy_object_attributes" version="1.6" xsi:noNamespaceSchemaLocation="http://i3d.giants.ch/schema/i3d-1.6.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Asset />
+  <Files />
+  <Materials>
+    <Material name="FixtureMaterial" materialId="1" emissiveColor="0 0 0" specularColor="0.6 0.5 0" />
+  </Materials>
+  <Shapes>
+    <IndexedTriangleSet name="FixtureTriangle" shapeId="1">
+      <Vertices count="3" normal="true">
+        <v p="0 0 0" n="0 1 0" />
+        <v p="0 0 -1" n="0 1 0" />
+        <v p="1 0 0" n="0 1 0" />
+      </Vertices>
+      <Triangles count="1">
+        <t vi="0 2 1" />
+      </Triangles>
+      <Subsets count="1">
+        <Subset firstIndex="0" numVertices="3" firstVertex="0" numIndices="3" />
+      </Subsets>
+    </IndexedTriangleSet>
+  </Shapes>
+  <Dynamics />
+  <Scene>
+    <TransformGroup name="LODGroup" nodeId="1" lockedgroup="true" lodDistance="0 25 80 150" lodBlending="false" clipDistance="600" minClipDistance="2" objectMask="1024" useParent="false" minuteOfDayStart="480" weatherRequiredMask="1032" visibleShaderParameter="0.625" joint="true" projection="true" xAxisDrive="true" driveSpring="2.5">
+      <Shape name="DynamicBody" nodeId="2" materialIds="1" shapeId="1" dynamic="1" collisionFilterGroup="8" collisionFilterMask="165" compound="true" density="2.5" splitType="43" splitUvs="0.25 0.25 0.75 0.75 3" castsShadows="true" receiveShadows="true" translation="2 0 0" />
+      <Shape name="InactiveBody" nodeId="3" materialIds="1" shapeId="1" collision="false" collisionFilterGroup="64" collisionFilterMask="8" trigger="true" castsShadows="true" receiveShadows="true" translation="4 0 0" />
+      <TransformGroup name="InheritedGroup" nodeId="4" minuteOfDayEnd="720" weatherPreventMask="257" projection="true" driveSpring="3.5" />
+      <Light name="ManualLight" nodeId="5" visibility="false" clipDistance="75" range="40" castShadowMap="true" translation="0 2 0" rotation="-90 -0 0" />
+      <Shape name="StaticTree" nodeId="6" materialIds="1" shapeId="1" visibility="false" static="1" collisionFilterGroup="42" collisionFilterMask="2147483663" compound="true" restitution="0.25" splitType="21" splitUvs="0.125 0.25 0.75 0.875 2.5" castsShadows="true" receiveShadows="true" />
+    </TransformGroup>
+  </Scene>
+  <Animation />
+  <UserAttributes />
+</i3D>
