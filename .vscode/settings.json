@@ -6,6 +6,9 @@
         "BLENDER_USER_RESOURCES": "${workspaceFolder}/.blender"
     },
 
+    "githubPullRequests.overrideDefaultBranch": "develop",
+    "githubPullRequests.createDefaultBaseBranch": "repositoryDefault",
+
     "python.analysis.diagnosticSeverityOverrides": {
         "reportMissingModuleSource": "none"
     },
