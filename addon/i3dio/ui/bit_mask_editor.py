@@ -4,7 +4,7 @@ import bpy
 
 from .. import __package__ as base_package
 from .. import xml_i3d
-from .collision_data import COLLISIONS
+from ..collision_data import COLLISIONS
 
 classes = []
 
