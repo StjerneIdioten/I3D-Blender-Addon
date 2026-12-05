@@ -13,14 +13,14 @@ def test_game_shader_metadata_loads_from_synthetic_installation(addon, game_data
 </CustomShader>
 """,
     )
-    parser = addon.ui.shader_parser
+    registry = addon.shaders.registry
     # Isolate mutable cache storage while running the real loader and parser.
-    monkeypatch.setattr(parser, "SHADERS_GAME", {})
-    parser.populate_game_shaders()
+    monkeypatch.setattr(registry, "SHADERS_GAME", {})
+    registry.populate_game_shaders()
 
     assert shader_path == game_data / "shaders" / "foundationShader.xml"
     assert addon.utility.fs_builtin_to_disk_path("$data/shaders/foundationShader.xml") == shader_path
-    assert set(parser.SHADERS_GAME) == {"foundationShader"}
-    shader = parser.SHADERS_GAME["foundationShader"]
+    assert set(registry.SHADERS_GAME) == {"foundationShader"}
+    shader = registry.SHADERS_GAME["foundationShader"]
     assert shader.path == shader_path
     assert shader.param_lookup["testGain"].default_value == pytest.approx([0.25])

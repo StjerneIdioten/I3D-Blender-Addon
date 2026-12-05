@@ -1,3 +1,11 @@
+from pathlib import Path
+
+import bpy
+from bpy.app.handlers import persistent
+
+from ..utility import get_fs_data_path
+from .registry import get_shader_dict
+
 OLD_TO_NEW_VARIATIONS = {
     'secondUV_colorMask': 'vmaskUV2',
     'secondUV': 'vmaskUV2',
@@ -211,3 +219,88 @@ def migrate_material_textures(target_attrs, source_attrs=None) -> None:
     # Always remove the old collection after migration to prevent leftover legacy data.
     if 'shader_textures' in target_attrs:
         del target_attrs['shader_textures']
+
+
+def detect_fs_version(path_str: str) -> str | None:
+    """Extracts FS version ('19', '22', '25') from the path string, if present."""
+    return next((v for v in ("19", "22", "25") if v in path_str), None)
+
+
+def is_version_compatible(old_ver: str | None, current_ver: str | None) -> bool:
+    """Check if the old shader version is compatible with the current version (only relevant for vehicleShader).
+    Compatibility rules:
+    - Version 19 and 22 are compatible with 22.
+    - Version 25 is only compatible with 25.
+    """
+    if old_ver == current_ver:
+        return True
+    if current_ver == "22" and old_ver in ("19", "22"):
+        return True
+    return False
+
+
+@persistent
+def migrate_old_shader_format(file) -> None:
+    # Old -> new property names:
+    # source -> shader_name
+    # variation -> shader_variation_name
+    # shader_parameters -> shader_material_params
+    # shader_textures -> shader_material_textures
+    fs_data_path = get_fs_data_path()
+    if not file or not fs_data_path:
+        return
+    _print(f"[ShaderUpgrade] Handling old shader format for: {file}")
+
+    for mat in bpy.data.materials:
+        i3d_attr = mat.i3d_attributes
+        if not (old_source := i3d_attr.get('source')) or not old_source.endswith('.xml'):
+            continue  # No old source, nothing to do
+
+        old_shader_path = Path(bpy.path.abspath(old_source))
+        old_shader_stem = old_shader_path.stem
+        old_version = detect_fs_version(str(old_shader_path))
+        current_version = detect_fs_version(fs_data_path)
+        version_compatible = is_version_compatible(old_version, current_version)
+
+        if not old_shader_stem:
+            continue  # No shader, nothing to do
+
+        old_variation_name = ""
+        if (old_variation_index := i3d_attr.get('variation')) is not None and (
+            old_variations := i3d_attr.get('variations')
+        ) is not None:
+            if 0 <= old_variation_index < len(old_variations):
+                old_variation_name = old_variations[old_variation_index].get('name')
+            del i3d_attr['variation']  # Remove old variation index
+            del i3d_attr['variations']  # Remove old variations list
+
+        if any(old_shader_path == s.path for s in get_shader_dict().values()):
+            _print(f"[ShaderUpgrade] Found game shader: {old_shader_stem} through path match")
+            i3d_attr.shader_name = old_shader_stem
+        elif old_shader_stem in get_shader_dict():  # Check if the shader name matches any of the game shaders
+            # Special handling for incompatible vehicleShaders
+            if old_shader_stem == "vehicleShader" and not version_compatible:
+                _print("[ShaderUpgrade] Skipping vehicleShader")
+                # Store old variation name to be handled later
+                i3d_attr['temp_old_variation_name'] = old_variation_name
+                continue
+            # For all other game shaders, proceed
+            _print(f"[ShaderUpgrade] Found game shader: {old_shader_stem} by name. Old variation: {old_variation_name}")
+            i3d_attr.shader_name = old_shader_stem
+        elif old_shader_path.exists():  # We have to assume this is a custom shader
+            _print(f"[ShaderUpgrade] Found custom shader: {old_shader_stem} through path match to directory")
+            if old_shader_stem not in get_shader_dict(True):
+                shader_folder_item = bpy.context.scene.i3dio.custom_shader_folders.add()
+                shader_folder_item.name = old_shader_path.parent.stem
+                shader_folder_item.path = str(old_shader_path.parent)
+            i3d_attr.use_custom_shaders = True
+            i3d_attr.shader_name = old_shader_stem
+        else:  # No shader found
+            _print(f"[ShaderUpgrade] No shader found for: {old_shader_stem}")
+            continue  # No shader found, nothing to do
+        del i3d_attr['source']  # New shader is set, remove old source
+
+        is_incompatible_vehicle = old_shader_stem == "vehicleShader" and not version_compatible
+        migrate_variation(i3d_attr, old_variation_name, is_incompatible_vehicle)
+        migrate_material_parameters(i3d_attr)
+        migrate_material_textures(i3d_attr)
