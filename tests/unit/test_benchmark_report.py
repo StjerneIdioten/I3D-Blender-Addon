@@ -27,7 +27,11 @@ def results(tmp_path):
                 {
                     "schema_version": 1,
                     "workload_version": 1,
+                    "created_at_utc": "2026-01-01T00:00:00+00:00",
+                    "environment": {"blender_version": "5.2.2", "installed_matches_checkout": True},
                     "export_settings": {"apply_modifiers": True},
+                    "warmups": 1,
+                    "runs": 3,
                     "results": [case],
                     **run_overrides,
                 }
@@ -101,13 +105,7 @@ def test_duration_units(seconds, label):
 
 
 def test_report_separates_exports_from_core_timings(results):
-    current = results(
-        "current",
-        created_at_utc="2026-01-01T00:00:00+00:00",
-        environment={"blender_version": "5.2.2", "installed_matches_checkout": True},
-        warmups=1,
-        runs=3,
-    )
+    current = results("current")
     core = results(
         "core",
         case_overrides={"scenario": "empty-hierarchy", "backend": "core", "measurement": "traversal_resolution"},
