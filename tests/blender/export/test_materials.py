@@ -80,6 +80,46 @@ def test_enabled_refraction_exports_attributes(refractive_material, export_i3d):
     _assert_configured_refraction(_material_xml(export_i3d(), refractive_material))
 
 
+@pytest.mark.parametrize(
+    ("shader_name", "variation", "bump_scale", "with_ssr_data"),
+    [
+        ("puddleShader", "surfaceWetnessOpacity_vertexColor_alphaMap", 0.1, True),
+        ("precipitationShader", "enableSplash_scaleOverLife", 0.05, False),
+    ],
+    ids=["puddles", "rain"],
+)
+def test_fs25_refraction_materials_export(
+    material, addon, game_file, monkeypatch, export_i3d, shader_name, variation, bump_scale, with_ssr_data
+):
+    game_file(
+        f"data/shaders/{shader_name}.xml",
+        f'<CustomShader><Variations><Variation name="{variation}" /></Variations></CustomShader>',
+    )
+    registry = addon.shaders.registry
+    monkeypatch.setattr(registry, "SHADERS_GAME", {})
+    registry.populate_game_shaders()
+
+    attrs = material.i3d_attributes
+    attrs.shader_name = shader_name
+    attrs.shader_variation_name = variation
+    attrs.refraction_map = True
+    attrs.light_absorbance = 1.0
+    attrs.refraction_bump_scale = bump_scale
+    attrs.refraction_with_ssr_data = with_ssr_data
+
+    result = export_i3d()
+    element = _material_xml(result, material)
+    shader = result.root.find(f"Files/File[@fileId='{element.get('customShaderId')}']")
+    assert shader is not None
+    assert shader.get("filename") == f"$data/shaders/{shader_name}.xml"
+    assert element.get("customShaderVariation") == variation
+    refraction = element.find("Refractionmap")
+    assert refraction is not None
+    assert float(refraction.attrib["coeff"]) == pytest.approx(1.0)
+    assert float(refraction.attrib["bumpScale"]) == pytest.approx(bump_scale)
+    assert refraction.get("withSSRData") == ("true" if with_ssr_data else None)
+
+
 def test_refraction_settings_survive_disabling_and_reenabling(refractive_material, export_i3d):
     attrs = refractive_material.i3d_attributes
     attrs.refraction_map = False
