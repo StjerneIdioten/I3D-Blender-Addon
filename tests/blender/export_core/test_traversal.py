@@ -76,6 +76,7 @@ def test_scene_scope_traverses_nested_collections_and_orders_roots(
     run_export(ctx, CollectionScope(master))
 
     assert _hierarchy(ctx.ir) == expected
+    assert all(node.instance_owner_id is None for node in ctx.ir.iter_nodes())
     assert [
         node.name for node in ctx.ir.iter_nodes(kind=NodeKind.TRANSFORM_GROUP, source_kind=SourceKind.COLLECTION)
     ] == (["BranchZ", "Nested", "BranchA"] if keep_collections else [])
@@ -369,37 +370,71 @@ def test_scene_scope_excludes_a_flagged_object_and_its_descendants(empty_scene, 
     assert _hierarchy(ctx.ir) == [("Root", None), ("Kept", "Root")]
 
 
-def test_collection_instances_expand_the_same_source_into_distinct_subtrees(empty_scene, make_export_context):
+@pytest.mark.parametrize("keep_collections", [False, True], ids=["flattened", "transform-groups"])
+def test_collection_instances_expand_the_same_source_into_distinct_subtrees(
+    empty_scene, make_export_context, keep_collections
+):
     from bl_ext.user_default.i3dio.export_core.pipeline import run_export
     from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
 
     master = empty_scene.collection
     source = _collection("Source")
-    nested = _collection("Nested", parent=source)
-    member = _empty(nested, "Member")
+    first_group = _collection("FirstGroup", parent=source)
+    second_group = _collection("SecondGroup", parent=source)
+    member = _empty(first_group, "Member")
+    second_group.objects.link(member)
+    master.objects.link(member)
     later = _empty(master, "Instance10")
     earlier = _empty(master, "Instance2")
     for instance in (later, earlier):
         instance.instance_type = "COLLECTION"
         instance.instance_collection = source
-    ctx = make_export_context(keep_collections_as_transformgroups=True)
+    ctx = make_export_context(keep_collections_as_transformgroups=keep_collections)
+    scope = CollectionScope(master)
 
-    run_export(ctx, CollectionScope(master))
+    run_export(ctx, scope)
 
-    earlier_ids = ctx.ir.node_ids_for(earlier)
-    later_ids = ctx.ir.node_ids_for(later)
-    assert [node.id for node in ctx.ir.iter_roots()] == [*earlier_ids, *later_ids]
+    (earlier_node,) = ctx.ir.nodes_for(earlier)
+    (later_node,) = ctx.ir.nodes_for(later)
+    earlier_first, earlier_second, later_first, later_second, direct = ctx.ir.nodes_for(member)
+    assert list(ctx.ir.iter_roots()) == [earlier_node, later_node, direct]
+    assert all(node.instance_owner_id is None for node in (earlier_node, later_node, direct))
     assert ctx.ir.nodes_for(source) == ()
-    nested_ids = ctx.ir.node_ids_for(nested)
-    member_ids = ctx.ir.node_ids_for(member)
-    assert len(set(nested_ids)) == len(set(member_ids)) == 2
-    for instance_ids, nested_id, member_id in zip((earlier_ids, later_ids), nested_ids, member_ids, strict=True):
-        (instance_id,) = instance_ids
-        assert ctx.ir.children_ids(instance_id) == (nested_id,)
-        assert ctx.ir.children_ids(nested_id) == (member_id,)
+    expected_order = []
+    for index, (instance, members) in enumerate(
+        ((earlier_node, (earlier_first, earlier_second)), (later_node, (later_first, later_second)))
+    ):
+        expected_order.append(instance.id)
+        if keep_collections:
+            groups = (ctx.ir.nodes_for(first_group)[index], ctx.ir.nodes_for(second_group)[index])
+            assert ctx.ir.children_ids(instance.id) == tuple(group.id for group in groups)
+            for group, occurrence in zip(groups, members, strict=True):
+                assert (group.parent_id, group.instance_owner_id) == (instance.id, instance.id)
+                assert ctx.ir.children_ids(group.id) == (occurrence.id,)
+                assert occurrence.parent_id == group.id
+                expected_order.extend((group.id, occurrence.id))
+        else:
+            assert ctx.ir.children_ids(instance.id) == tuple(occurrence.id for occurrence in members)
+            assert all(occurrence.parent_id == instance.id for occurrence in members)
+            expected_order.extend(occurrence.id for occurrence in members)
+        assert all(occurrence.instance_owner_id == instance.id for occurrence in members)
+
+    assert ctx.ir.node_order == [*expected_order, direct.id]
+    assert len(set(ctx.ir.node_ids_for(member))) == 5
+    if not keep_collections:
+        assert ctx.ir.nodes_for(first_group) == ctx.ir.nodes_for(second_group) == ()
+
+    repeated = make_export_context(keep_collections_as_transformgroups=keep_collections)
+    run_export(repeated, scope)
+    assert _hierarchy(repeated.ir) == _hierarchy(ctx.ir)
+    assert [(node.id, node.parent_id, node.instance_owner_id) for node in repeated.ir.iter_nodes()] == [
+        (node.id, node.parent_id, node.instance_owner_id) for node in ctx.ir.iter_nodes()
+    ]
+    for datablock in (member, earlier, later, source, first_group, second_group):
+        assert repeated.ir.node_ids_for(datablock) == ctx.ir.node_ids_for(datablock)
 
 
-@pytest.mark.parametrize("mode", ["scene", "include-children"])
+@pytest.mark.parametrize("mode", ["scene", "include-children", "selected-only"])
 def test_collection_instance_has_both_instanced_contents_and_ordinary_children(empty_scene, make_export_context, mode):
     from bl_ext.user_default.i3dio.export_core.pipeline import run_export
     from bl_ext.user_default.i3dio.export_core.scope import CollectionScope, ObjectScope
@@ -407,24 +442,53 @@ def test_collection_instance_has_both_instanced_contents_and_ordinary_children(e
     master = empty_scene.collection
     source = _collection("Source")
     member = _empty(source, "InstancedMember")
+    _empty(source, "ParentedMember", parent=member)
+    external_parent = _empty(_collection("Outside"), "ExternalParent")
+    _empty(source, "ExternalChild", parent=external_parent)
+    nested_source = _collection("NestedSource")
+    _empty(nested_source, "NestedMember")
+    nested = _empty(source, "NestedInstance")
+    nested.instance_type = "COLLECTION"
+    nested.instance_collection = nested_source
+    _empty(source, "NestedOrdinaryChild", parent=nested)
     instance = _empty(master, "Instance")
     instance.instance_type = "COLLECTION"
     instance.instance_collection = source
     _empty(master, "OrdinaryChild", parent=instance)
     _empty(master, "SceneOnly", parent=member)
     ctx = make_export_context()
-    scope = CollectionScope(master) if mode == "scene" else ObjectScope((instance,), include_children=True)
+    scope = (
+        CollectionScope(master)
+        if mode == "scene"
+        else ObjectScope((instance,), include_children=mode == "include-children")
+    )
 
     run_export(ctx, scope)
 
     expected = [
         ("Instance", None),
+        ("ExternalChild", "Instance"),
         ("InstancedMember", "Instance"),
-        ("OrdinaryChild", "Instance"),
+        ("ParentedMember", "InstancedMember"),
+        ("NestedInstance", "Instance"),
+        ("NestedMember", "NestedInstance"),
+        ("NestedOrdinaryChild", "NestedInstance"),
     ]
+    if mode != "selected-only":
+        expected.append(("OrdinaryChild", "Instance"))
     if mode == "scene":
         expected.append(("SceneOnly", None))
     assert _hierarchy(ctx.ir) == expected
+    (instance_id,) = ctx.ir.node_ids_for(instance)
+    (nested_id,) = ctx.ir.node_ids_for(nested)
+    expected_owners = {
+        name: instance_id
+        for name in ("ExternalChild", "InstancedMember", "ParentedMember", "NestedInstance", "NestedOrdinaryChild")
+    }
+    expected_owners["NestedMember"] = nested_id
+    assert [(node.name, node.instance_owner_id) for node in ctx.ir.iter_nodes()] == [
+        (name, expected_owners.get(name)) for name, _ in expected
+    ]
 
 
 def test_repeated_scene_traversal_preserves_ids_and_hierarchy(empty_scene, make_export_context):

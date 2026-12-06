@@ -103,7 +103,12 @@ class _Traversal:
         self._object_order: dict[bpy.types.Object, int] | None = None
 
     def walk_collection_scope(
-        self, collection: bpy.types.Collection, parent_id: int | None, *, emit_self: bool
+        self,
+        collection: bpy.types.Collection,
+        parent_id: int | None,
+        *,
+        emit_self: bool,
+        instance_owner_id: int | None = None,
     ) -> None:
         members = tuple(collection.all_objects)
         roots, children_by_parent = _scoped_object_tree(members, prune_excluded_outside_scope=True)
@@ -115,13 +120,20 @@ class _Traversal:
         def walk_collection(current: bpy.types.Collection, parent_id: int | None, *, emit: bool = True) -> None:
             contents_parent_id = parent_id
             if emit and keep_collections:
-                contents_parent_id = self.ctx.builder.add_collection(current, parent_id=parent_id)
+                contents_parent_id = self.ctx.builder.add_collection(
+                    current, parent_id=parent_id, instance_owner_id=instance_owner_id
+                )
 
             for entry in _ordered_collection_entries(current, root_objects):
                 if isinstance(entry, bpy.types.Collection):
                     walk_collection(entry, contents_parent_id)
                 else:
-                    self.walk_object(entry, contents_parent_id, children_by_parent=children_by_parent)
+                    self.walk_object(
+                        entry,
+                        contents_parent_id,
+                        children_by_parent=children_by_parent,
+                        instance_owner_id=instance_owner_id,
+                    )
 
         walk_collection(collection, parent_id, emit=emit_self)
 
@@ -131,17 +143,18 @@ class _Traversal:
         parent_id: int | None,
         *,
         children_by_parent: Mapping[bpy.types.Object, Sequence[bpy.types.Object]],
+        instance_owner_id: int | None = None,
     ) -> None:
         if obj.i3d_attributes.exclude_from_export:
             self.ctx.ctx_logger(name="export", object_name=obj.name, prefix="traverse").debug("Excluded from export")
             return
 
-        node_id = self.ctx.builder.add_object(obj, parent_id=parent_id)
+        node_id = self.ctx.builder.add_object(obj, parent_id=parent_id, instance_owner_id=instance_owner_id)
         if obj.instance_collection is not None:
-            self.walk_collection_scope(obj.instance_collection, node_id, emit_self=False)
+            self.walk_collection_scope(obj.instance_collection, node_id, emit_self=False, instance_owner_id=node_id)
 
         for child in _sorted_objects(children_by_parent.get(obj, ())):
-            self.walk_object(child, node_id, children_by_parent=children_by_parent)
+            self.walk_object(child, node_id, children_by_parent=children_by_parent, instance_owner_id=instance_owner_id)
 
     def _restore_datablock_order(self, children: list[bpy.types.Object]) -> None:
         if len(children) < 2:

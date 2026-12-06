@@ -58,6 +58,12 @@ class ExportIR:
         """Return all scene nodes referencing the given Blender data-block."""
         return tuple(self.scene_nodes[node_id] for node_id in self.node_ids_for(datablock))
 
+    def _validate_owner_id(self, node_id: int, owner_id: int) -> None:
+        if owner_id == node_id:
+            raise ValueError(f"Node {node_id} cannot own itself")
+        if owner_id not in self.scene_nodes:
+            raise KeyError(f"Instance owner node {owner_id} does not exist")
+
     def add_node(self, node: SceneNode) -> None:
         """Add a node to the IR."""
         if node.id in self.scene_nodes:
@@ -68,6 +74,9 @@ class ExportIR:
 
         if node.parent_id is not None and node.parent_id not in self.scene_nodes:
             raise KeyError(f"Parent node ID {node.parent_id} not found in IR")
+
+        if (owner_id := node.instance_owner_id) is not None:
+            self._validate_owner_id(node.id, owner_id)
 
         self.scene_nodes[node.id] = node
         self.node_order.append(node.id)
@@ -157,6 +166,7 @@ class ExportIR:
         if missing_from_order:
             raise RuntimeError(f"Nodes missing from node_order: {sorted(missing_from_order)}")
 
+        has_forward_owner_link = False
         for node in self.scene_nodes.values():
             if node.parent_id is not None and node.parent_id not in self.scene_nodes:
                 raise KeyError(f"Parent node {node.parent_id} does not exist")
@@ -164,5 +174,28 @@ class ExportIR:
             if node.parent_id == node.id:
                 raise ValueError(f"Node {node.id} cannot parent itself")
 
+            if (owner_id := node.instance_owner_id) is not None:
+                self._validate_owner_id(node.id, owner_id)
+                if owner_id > node.id:
+                    has_forward_owner_link = True
+
             if require_resolved and node.kind is NodeKind.UNRESOLVED:
                 raise RuntimeError(f"Node {node.id} is still unresolved")
+
+        # Traversal allocates owners before their occurrences, so those links always descend by ID.
+        if has_forward_owner_link:
+            self._validate_owner_cycles()
+
+    def _validate_owner_cycles(self) -> None:
+        pending_owners = {
+            node.id: node.instance_owner_id for node in self.scene_nodes.values() if node.instance_owner_id is not None
+        }
+        # Consume each link once. A chain can end at a root or at a previously checked chain.
+        while pending_owners:
+            node_id, owner_id = pending_owners.popitem()
+            chain = {node_id}
+            while owner_id is not None:
+                if owner_id in chain:
+                    raise ValueError(f"Instance owner chain contains a cycle at node {owner_id}")
+                chain.add(owner_id)
+                owner_id = pending_owners.pop(owner_id, None)

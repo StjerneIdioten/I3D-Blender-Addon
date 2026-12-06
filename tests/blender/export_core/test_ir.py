@@ -106,14 +106,16 @@ def test_adding_and_reparenting_nodes_updates_previously_queried_hierarchies(mak
 
 
 @pytest.mark.parametrize(
-    ("node_id", "parent_id", "error", "message"),
+    ("node_id", "parent_id", "owner_id", "error", "message"),
     [
-        pytest.param(10, None, RuntimeError, "already exists", id="duplicate-id"),
-        pytest.param(20, 30, KeyError, "Parent node ID 30", id="missing-parent"),
-        pytest.param(20, 20, ValueError, "cannot parent itself", id="self-parent"),
+        pytest.param(10, None, None, RuntimeError, "already exists", id="duplicate-id"),
+        pytest.param(20, 30, None, KeyError, "Parent node ID 30", id="missing-parent"),
+        pytest.param(20, 20, None, ValueError, "cannot parent itself", id="self-parent"),
+        pytest.param(20, None, 30, KeyError, "Instance owner node 30", id="missing-owner"),
+        pytest.param(20, None, 20, ValueError, "cannot own itself", id="self-owner"),
     ],
 )
-def test_ir_rejects_invalid_nodes_without_adding_them(node_id, parent_id, error, message):
+def test_ir_rejects_invalid_nodes_without_adding_them(node_id, parent_id, owner_id, error, message):
     from bl_ext.user_default.i3dio.export_core.ir import ExportIR, SceneNode
     from bl_ext.user_default.i3dio.export_core.ir.node import ObjectSource, TransformGroupPayload
 
@@ -123,7 +125,7 @@ def test_ir_rejects_invalid_nodes_without_adding_them(node_id, parent_id, error,
     ir.add_node(root)
 
     with pytest.raises(error, match=message):
-        ir.add_node(replace(root, id=node_id, parent_id=parent_id))
+        ir.add_node(replace(root, id=node_id, parent_id=parent_id, instance_owner_id=owner_id))
 
     assert list(ir.iter_nodes()) == [root]
     assert ir.node_ids_for(obj) == (root.id,)
@@ -166,6 +168,25 @@ def test_emitted_children_flatten_nested_groups_and_preserve_order(make_export_c
     assert ctx.ir.children_ids(group) == (first, nested)
 
 
+def test_instance_owners_survive_reparenting_and_emission_changes(make_export_context):
+    ctx = make_export_context()
+    outer = ctx.builder.add_object(bpy.data.objects.new("Outer", None), parent_id=None)
+    nested = ctx.builder.add_object(bpy.data.objects.new("Nested", None), parent_id=outer, instance_owner_id=outer)
+    member = ctx.builder.add_object(bpy.data.objects.new("Member", None), parent_id=nested, instance_owner_id=nested)
+    new_parent = ctx.builder.add_object(bpy.data.objects.new("NewParent", None), parent_id=None)
+    ctx.ir.attach(member, new_parent)
+    ctx.ir.attach(nested, None)
+    ctx.ir.scene_nodes[outer].emit = False
+    ctx.ir.scene_nodes[nested].emit = False
+    ctx.ir.validate_basic()
+
+    assert ctx.ir.scene_nodes[outer].instance_owner_id is None
+    assert ctx.ir.scene_nodes[nested].instance_owner_id == outer
+    assert ctx.ir.scene_nodes[member].instance_owner_id == nested
+    assert ctx.ir.emitted_child_ids(None) == [new_parent]
+    assert ctx.ir.emitted_child_ids(new_parent) == [member]
+
+
 @pytest.mark.parametrize(
     ("node_order", "message"),
     [
@@ -183,6 +204,39 @@ def test_basic_validation_rejects_inconsistent_node_order(node_order, message):
 
     with pytest.raises(RuntimeError, match=message):
         ir.validate_basic()
+
+
+@pytest.mark.parametrize(
+    ("owner_ids", "error", "message"),
+    [
+        pytest.param((None, 1, 99), KeyError, "Instance owner node 99", id="missing-owner"),
+        pytest.param((None, 1, 3), ValueError, "cannot own itself", id="self-owner"),
+        pytest.param((2, 1, 2), ValueError, "cycle", id="two-node-cycle"),
+        pytest.param((2, 3, 1), ValueError, "cycle", id="three-node-cycle"),
+    ],
+)
+def test_basic_validation_rejects_invalid_owner_chains(make_export_context, owner_ids, error, message):
+    ctx = make_export_context()
+    obj = bpy.data.objects.new("Object", None)
+    node_ids = [ctx.builder.add_object(obj, parent_id=None) for _ in owner_ids]
+    for node_id, owner_id in zip(node_ids, owner_ids, strict=True):
+        ctx.ir.scene_nodes[node_id].instance_owner_id = owner_id
+
+    with pytest.raises(error, match=message):
+        ctx.ir.validate_basic()
+
+
+def test_basic_validation_handles_owner_chains_deeper_than_the_recursion_limit():
+    from bl_ext.user_default.i3dio.export_core.ir import ExportIR, SceneNode
+    from bl_ext.user_default.i3dio.export_core.ir.node import SyntheticSource, TransformGroupPayload
+
+    root = SceneNode(id=2500, name="Owner", source=SyntheticSource(), payload=TransformGroupPayload())
+    nodes = {root.id: root}
+    for node_id in range(root.id - 1, 0, -1):
+        nodes[node_id] = replace(root, id=node_id, instance_owner_id=node_id + 1)
+    ir = ExportIR(scene_nodes=nodes, node_order=list(nodes))
+
+    ir.validate_basic()
 
 
 def test_resolved_validation_requires_classified_nodes(make_export_context):
