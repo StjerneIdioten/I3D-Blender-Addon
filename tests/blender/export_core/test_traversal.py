@@ -491,6 +491,27 @@ def test_collection_instance_has_both_instanced_contents_and_ordinary_children(e
     ]
 
 
+def test_disabling_collection_instancing_keeps_only_ordinary_children(empty_scene, make_export_context):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import CollectionScope
+
+    master = empty_scene.collection
+    source = _collection("Source")
+    member = _empty(source, "InstancedMember")
+    instance = _empty(master, "Instance")
+    instance.instance_type = "COLLECTION"
+    instance.instance_collection = source
+    instance.instance_type = "NONE"
+    assert instance.instance_collection == source
+    _empty(master, "OrdinaryChild", parent=instance)
+    ctx = make_export_context()
+
+    run_export(ctx, CollectionScope(master))
+
+    assert _hierarchy(ctx.ir) == [("Instance", None), ("OrdinaryChild", "Instance")]
+    assert ctx.ir.nodes_for(member) == ()
+
+
 def test_repeated_scene_traversal_preserves_ids_and_hierarchy(empty_scene, make_export_context):
     from bl_ext.user_default.i3dio.export_core.pipeline import run_export
     from bl_ext.user_default.i3dio.export_core.scope import CollectionScope

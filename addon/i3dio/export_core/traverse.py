@@ -150,8 +150,8 @@ class _Traversal:
             return
 
         node_id = self.ctx.builder.add_object(obj, parent_id=parent_id, instance_owner_id=instance_owner_id)
-        if obj.instance_collection is not None:
-            self.walk_collection_scope(obj.instance_collection, node_id, emit_self=False, instance_owner_id=node_id)
+        if (collection := obj.instance_collection) is not None and obj.instance_type == "COLLECTION":
+            self.walk_collection_scope(collection, node_id, emit_self=False, instance_owner_id=node_id)
 
         for child in _sorted_objects(children_by_parent.get(obj, ())):
             self.walk_object(child, node_id, children_by_parent=children_by_parent, instance_owner_id=instance_owner_id)
