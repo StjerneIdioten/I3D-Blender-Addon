@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import bpy
 
-from ..utility import sort_blender_objects_by_outliner_ordering
+from ..utility import sort_blender_objects_by_outliner_ordering as _sorted_objects
 
 if TYPE_CHECKING:
     from .ctx import ExportContext
@@ -82,19 +82,6 @@ def _scoped_object_tree(
     return roots, children_by_parent
 
 
-def _ordered_collection_entries(
-    collection: bpy.types.Collection, roots: set[bpy.types.Object]
-) -> Iterator[bpy.types.Collection | bpy.types.Object]:
-    """Yield subcollections in link order, followed by naturally sorted object roots."""
-    yield from collection.children.values()
-    # Each direct link to a root keeps its occurrence in the collection hierarchy.
-    yield from _sorted_objects(obj for obj in collection.objects if obj in roots)
-
-
-def _sorted_objects(objects: Iterable[bpy.types.Object]) -> list[bpy.types.Object]:
-    return sort_blender_objects_by_outliner_ordering(list(objects))
-
-
 class _Traversal:
     """Walk one export and reuse Blender datablock order across collection instances."""
 
@@ -124,16 +111,16 @@ class _Traversal:
                     current, parent_id=parent_id, instance_owner_id=instance_owner_id
                 )
 
-            for entry in _ordered_collection_entries(current, root_objects):
-                if isinstance(entry, bpy.types.Collection):
-                    walk_collection(entry, contents_parent_id)
-                else:
-                    self.walk_object(
-                        entry,
-                        contents_parent_id,
-                        children_by_parent=children_by_parent,
-                        instance_owner_id=instance_owner_id,
-                    )
+            for child_collection in current.children.values():
+                walk_collection(child_collection, contents_parent_id)
+            # Each direct link to a root keeps its occurrence in the collection hierarchy.
+            for root in _sorted_objects(obj for obj in current.objects if obj in root_objects):
+                self.walk_object(
+                    root,
+                    contents_parent_id,
+                    children_by_parent=children_by_parent,
+                    instance_owner_id=instance_owner_id,
+                )
 
         walk_collection(collection, parent_id, emit=emit_self)
 
@@ -153,8 +140,11 @@ class _Traversal:
         if (collection := obj.instance_collection) is not None and obj.instance_type == "COLLECTION":
             self.walk_collection_scope(collection, node_id, emit_self=False, instance_owner_id=node_id)
 
-        for child in _sorted_objects(children_by_parent.get(obj, ())):
-            self.walk_object(child, node_id, children_by_parent=children_by_parent, instance_owner_id=instance_owner_id)
+        if children := children_by_parent.get(obj):
+            for child in _sorted_objects(children):
+                self.walk_object(
+                    child, node_id, children_by_parent=children_by_parent, instance_owner_id=instance_owner_id
+                )
 
     def _restore_datablock_order(self, children: list[bpy.types.Object]) -> None:
         if len(children) < 2:
