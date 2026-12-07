@@ -131,13 +131,24 @@ class ExportIR:
 
     def emitted_child_ids(self, node_id: int | None) -> list[int]:
         """Return emitted children, flattening non-emitted grouping nodes."""
+        children = self._children_by_parent()
+        child_ids = children.get(node_id)
+        if not child_ids:
+            return []
+
+        nodes = self.scene_nodes
         result: list[int] = []
-        for child_id in self._children_by_parent().get(node_id, ()):
-            child = self.scene_nodes[child_id]
-            if child.emit:
-                result.append(child_id)
+        stack = [iter(child_ids)]
+        while stack:
+            for child_id in stack[-1]:
+                if nodes[child_id].emit:
+                    result.append(child_id)
+                elif grandchildren := children[child_id]:
+                    # Resume the current siblings after visiting this group.
+                    stack.append(iter(grandchildren))
+                    break
             else:
-                result.extend(self.emitted_child_ids(child_id))
+                stack.pop()
 
         return result
 
