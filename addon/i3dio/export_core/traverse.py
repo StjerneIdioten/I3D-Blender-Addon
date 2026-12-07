@@ -15,11 +15,10 @@ if TYPE_CHECKING:
 def build_object_roots(ctx: ExportContext, objects: Iterable[bpy.types.Object]) -> None:
     """Build IR from the given objects, filtering to root objects only.
 
-    Objects whose parents are not in the provided object set are treated as roots
-    and traversed with their full child hierarchies.
+    Objects with no ancestor in the provided object set are traversed with their
+    full child hierarchies. Exclusion is handled during traversal.
     """
-    object_set = set(objects)
-    roots = _sorted_objects(obj for obj in object_set if object_set.isdisjoint(_iter_parents(obj)))
+    roots = _sorted_objects(_iter_object_roots(set(objects)))
     has_included_roots = any(not obj.i3d_attributes.exclude_from_export for obj in roots)
     children_by_parent = _direct_children_by_parent() if has_included_roots else {}
     traversal = _Traversal(ctx)
@@ -44,11 +43,42 @@ def add_collection_tree(
     _Traversal(ctx).walk_collection_scope(collection, parent_id, emit_self=emit_self)
 
 
-def _iter_parents(obj: bpy.types.Object) -> Iterator[bpy.types.Object]:
-    parent = obj.parent
-    while parent is not None:
-        yield parent
-        parent = parent.parent
+def _iter_object_roots(members: set[bpy.types.Object]) -> Iterator[bpy.types.Object]:
+    omitted_ancestors: dict[bpy.types.Object, bpy.types.Object | None] = {}
+    for obj in members:
+        parent = obj.parent
+        if parent is None or (
+            parent not in members and _find_scope_ancestor(parent, members, omitted_ancestors) is None
+        ):
+            yield obj
+
+
+def _find_scope_ancestor(
+    parent: bpy.types.Object,
+    members: set[bpy.types.Object],
+    omitted_ancestors: dict[bpy.types.Object, bpy.types.Object | None],
+    *,
+    prune_excluded_outside_scope: bool = False,
+) -> bpy.types.Object | None:
+    """Resolve an omitted parent to a scope member, an exclusion boundary, or None."""
+    path = []
+    while True:
+        if parent in omitted_ancestors:
+            ancestor = omitted_ancestors[parent]
+            break
+        path.append(parent)
+        if prune_excluded_outside_scope and parent.i3d_attributes.exclude_from_export:
+            ancestor = parent
+            break
+        ancestor = parent.parent
+        if ancestor is None or ancestor in members:
+            break
+        parent = ancestor
+
+    # Every omitted object on this path stops at the same ancestor.
+    for obj in path:
+        omitted_ancestors[obj] = ancestor
+    return ancestor
 
 
 def _direct_children_by_parent() -> dict[bpy.types.Object, list[bpy.types.Object]]:
@@ -65,19 +95,22 @@ def _scoped_object_tree(
 ) -> tuple[list[bpy.types.Object], dict[bpy.types.Object, list[bpy.types.Object]]]:
     """Index objects under their nearest in-scope ancestor."""
     members = set(objects)
+    omitted_ancestors: dict[bpy.types.Object, bpy.types.Object | None] = {}
     children_by_parent: defaultdict[bpy.types.Object, list[bpy.types.Object]] = defaultdict(list)
     roots: list[bpy.types.Object] = []
 
     for obj in objects:
-        for parent in _iter_parents(obj):
-            if parent in members:
-                children_by_parent[parent].append(obj)
-                break
-            # Collection traversal used to visit these parents and prune their branches.
-            if prune_excluded_outside_scope and parent.i3d_attributes.exclude_from_export:
-                break
-        else:
+        parent = obj.parent
+        if parent is not None and parent not in members:
+            parent = _find_scope_ancestor(
+                parent, members, omitted_ancestors, prune_excluded_outside_scope=prune_excluded_outside_scope
+            )
+            if prune_excluded_outside_scope and parent is not None and parent not in members:
+                continue
+        if parent is None:
             roots.append(obj)
+        else:
+            children_by_parent[parent].append(obj)
 
     return roots, children_by_parent
 
