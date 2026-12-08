@@ -293,3 +293,68 @@ def test_skin_weights_and_bone_indices_remain_distinct_in_weld(empty_scene, expo
             indices = [int(index) for index in corner["bi"].split()]
             assert [binds[index] for index in indices[:2]] == [first, second]
             assert list(map(float, corner["bw"].split())) == pytest.approx((weight, 1 - weight, 0, 0))
+
+
+def test_tessellated_merge_group_preserves_seams_and_subset_local_draws(empty_scene, export_i3d):
+    a, b = [bpy.data.materials.new(name) for name in ("A", "B")]
+    points = (
+        (0, 0, 0),
+        (1, 0, 0),
+        (1, 1, 0),
+        (0, 1, 0),
+        (3, 0, 0),
+        (5, 0, 0),
+        (5, 1, 0),
+        (4, 0.5, 0),
+        (3, 1, 0),
+    )
+    # Coincident quads isolate UV, normal, and color differences at the same point.
+    # The last quad repeats the full key across material subsets.
+    quad = (0, 1, 2, 3)
+    faces = (quad,) * 5 + ((4, 5, 6, 7, 8),)
+    parent = _mesh(empty_scene, "MergeQuads", points, faces, (a, b), (1, 1, 1, 1, 0, 0))
+    child = _mesh(empty_scene, "PureTriangle", materials=(b,))
+    child.location.z = 2
+    group = empty_scene.i3dio_merge_groups.add()
+    group.name = "MixedTessellation"
+    group.root = parent
+    parent.i3d_merge_group_index = child.i3d_merge_group_index = 0
+
+    base_uvs = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    uvs = base_uvs * 5 + [(0, 0)] * 5
+    uvs[4] = (0.25, 0)
+    _uv(parent, "UV", uvs)
+    normals = [(0, 0, 1)] * len(uvs)
+    normals[8] = (0, 0.6, 0.8)
+    parent.data.polygons.foreach_set("use_smooth", [True] * len(faces))
+    parent.data.normals_split_custom_set(normals)
+    rgba = [(1, 1, 1, 1)] * len(uvs)
+    rgba[12] = (1, 0, 0, 1)
+    colors = _color(parent, "CORNER", rgba)
+    parent.data.calc_loop_triangles()
+
+    root = export_i3d(features_to_export={"MERGE_GROUPS"}, **IDENTITY_AXES).root
+    node, geometry = _shape(root, parent.name)
+    names_by_id = {element.get("nodeId"): element.get("name") for element in root.find("Scene").iter()}
+    bind_names = [names_by_id[bind_id] for bind_id in node.get("skinBindNodeIds").split()]
+    assert bind_names == [parent.name, child.name]
+    draws = _draws(root, node, geometry)
+    assert [name for name, _ in draws] == [b.name, a.name]
+    for slot, (_, actual) in zip((1, 0), draws, strict=True):
+        expected = [triangle for triangle in parent.data.loop_triangles if triangle.material_index == slot]
+        parent_corners = actual[:-1] if slot == 1 else actual
+        for corners, triangle in zip(parent_corners, expected, strict=True):
+            for corner, loop in zip(corners, triangle.loops, strict=True):
+                vertex = parent.data.vertices[parent.data.loops[loop].vertex_index]
+                assert _values((corner,), "p") == [tuple(vertex.co)]
+                assert _values((corner,), "n")[0] == pytest.approx(parent.data.corner_normals[loop].vector, abs=2e-6)
+                assert _values((corner,), "t0") == [uvs[loop]]
+                assert _values((corner,), "c")[0] == pytest.approx(colors[loop])
+                assert bind_names[int(corner["bi"])] == parent.name
+        if slot == 1:
+            child_corners = actual[-1]
+            assert _values(child_corners, "p") == [(x, y, z + 2) for x, y, z in TRIANGLE]
+            assert _values(child_corners, "n") == [(0, 0, 1)] * 3
+            assert _values(child_corners, "t0") == [(0, 0)] * 3
+            assert _values(child_corners, "c") == [(1, 1, 1, 1)] * 3
+            assert [bind_names[int(corner["bi"])] for corner in child_corners] == [child.name] * 3

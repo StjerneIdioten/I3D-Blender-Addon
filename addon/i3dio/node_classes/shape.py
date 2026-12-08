@@ -480,18 +480,43 @@ class IndexedTriangleSet(Node):
         groups.sort(key=lambda group: group[0])
         return [(material, rows) for _, material, rows in groups]
 
-    def _pack_subset(self, contributions: list[_SubsetContribution], dtype: np.dtype) -> np.ndarray:
-        """Gather each contributor's corners into its contiguous slice of the subset."""
-        num_triangles = sum(
-            len(data.triangle_loop_indices) if rows is None else rows.size for data, _, rows in contributions
-        )
-        subset_dots = np.empty(num_triangles * 3, dtype=dtype)
-        start = 0
-        for data, id_value, rows in contributions:
-            tri_loops = data.triangle_loop_indices
-            if rows is not None:
-                tri_loops = tri_loops[rows]
+    def _pack_subset(
+        self, contributions: list[_SubsetContribution], dtype: np.dtype
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Pack referenced corners and map tessellated triangle corners back to their rows."""
+        tessellated = [data.triangle_loop_indices.size > data.loop_vertex_indices.size for data, _, _ in contributions]
+        triangle_to_dot = None
+        if any(tessellated):
+            num_corners = sum(
+                data.triangle_loop_indices.size if rows is None else rows.size * 3 for data, _, rows in contributions
+            )
+            triangle_to_dot = np.empty(num_corners, dtype=np.intp)
+
+        corner_rows = []
+        next_corner = num_dots = 0
+        for (data, _, rows), compact in zip(contributions, tessellated, strict=True):
+            tri_loops = data.triangle_loop_indices if rows is None else data.triangle_loop_indices[rows]
             loops = tri_loops.reshape(-1)
+            if triangle_to_dot is not None:
+                end = next_corner + loops.size
+                mapping = triangle_to_dot[next_corner:end]
+                if compact:
+                    referenced = np.zeros(data.loop_vertex_indices.size, dtype=bool)
+                    referenced[loops] = True
+                    # The cumulative count gives the one-based packed row of
+                    # each referenced loop, in ascending loop-index order.
+                    mapping[:] = np.cumsum(referenced, dtype=np.int32)[loops]
+                    mapping += num_dots - 1
+                    loops = np.flatnonzero(referenced)
+                else:
+                    mapping[:] = np.arange(num_dots, num_dots + loops.size, dtype=np.intp)
+                next_corner = end
+            corner_rows.append(loops)
+            num_dots += loops.size
+
+        subset_dots = np.empty(num_dots, dtype=dtype)
+        start = 0
+        for (data, id_value, _), loops in zip(contributions, corner_rows, strict=True):
             end = start + loops.size
             dots = subset_dots[start:end]
             vertices = data.loop_vertex_indices[loops]
@@ -511,7 +536,7 @@ class IndexedTriangleSet(Node):
                 dots['blend_indices'] = data.blend_indices[vertices]
                 dots['blend_weights'] = data.blend_weights[vertices]
             start = end
-        return subset_dots
+        return subset_dots, triangle_to_dot
 
     def _process_meshes(self, meshes_to_process: list[dict]) -> None:
         """
@@ -627,11 +652,13 @@ class IndexedTriangleSet(Node):
         triangle_offset = 0
 
         for mat_name, (_, contributions) in subsets.items():
-            subset_dots = self._pack_subset(contributions, dot_dtype)
+            subset_dots, triangle_to_dot = self._pack_subset(contributions, dot_dtype)
 
             # Perform the weld on this single, complete subset. This creates the unique vertices for this subset.
             unique_verts_in_subset, inverse_indices = np.unique(subset_dots, return_inverse=True)
 
+            if triangle_to_dot is not None:
+                inverse_indices = inverse_indices[triangle_to_dot]
             new_triangles = inverse_indices.reshape(-1, 3)
             if vertex_offset:
                 new_triangles += vertex_offset
@@ -661,7 +688,7 @@ class IndexedTriangleSet(Node):
                 f"{len(new_triangles)} triangles for material {mat_name!r}."
             )
             # Clean up large arrays for this subset
-            del subset_dots, unique_verts_in_subset, inverse_indices, new_triangles
+            del subset_dots, triangle_to_dot, unique_verts_in_subset, inverse_indices, new_triangles
 
         # Finalize and Cache
         if len(final_vertices_list) == 1:
