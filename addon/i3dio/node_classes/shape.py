@@ -132,7 +132,7 @@ class IndexedTriangleSet(Node):
         self.bind_index: int = 0
 
         self.material_ids: list[int] = []
-        self.subset_slot_indices: list[int] = []
+        self.subset_slot_indices: list[int | None] = []
         self.tangent: bool = False
         self.final_skin_bind_node_ids: list[int] = []
 
@@ -580,10 +580,9 @@ class IndexedTriangleSet(Node):
                 _, contributions = subsets.setdefault(material.name, (material, []))
                 contributions.append((mesh_data, entry['id_value'], rows))
 
-        # Only used by instances: this maps each exported subset/material back to its slot index
-        # in the original object, so instanced shapes assign materials in the right order.
+        # Keep one entry per subset. A fallback material may have no source slot.
         self.subset_slot_indices = [
-            blender_slots.index(material) for material, _ in subsets.values() if material in blender_slots
+            blender_slots.index(material) if material in blender_slots else None for material, _ in subsets.values()
         ]
         self.logger.debug(f"Subset slot indices: {self.subset_slot_indices!r}")
 
@@ -983,14 +982,14 @@ class ShapeNode(SceneGraphNode):
                 f"Instance={self.blender_object.name}, shape_id={self.shape_id}"
             )
             blender_slots = [slot.material for slot in self.blender_object.material_slots]
-            material_ids = [
-                self.i3d.add_material(
-                    blender_slots[slot_idx]
-                    if 0 <= slot_idx < len(blender_slots) and blender_slots[slot_idx]
-                    else self.i3d.get_default_material().blender_material
-                )
-                for slot_idx in shape.subset_slot_indices
-            ]
+            material_ids = shape.material_ids.copy()
+            for index, slot_idx in enumerate(shape.subset_slot_indices):
+                if slot_idx is None:
+                    continue
+                material = blender_slots[slot_idx] if slot_idx < len(blender_slots) else None
+                if material is None:
+                    material = self.i3d.get_default_material().blender_material
+                material_ids[index] = self.i3d.add_material(material)
             self.logger.debug(f"writing {len(material_ids)} material IDs for instanced shape")
             self._write_attribute('materialIds', ' '.join(map(str, material_ids)))
 
