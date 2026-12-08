@@ -203,18 +203,24 @@ class IndexedTriangleSet(Node):
 
         # Vertex positions
         positions = np.empty((num_verts, 3), dtype=np.float32)
-        mesh.vertices.foreach_get('co', positions.ravel())
+        mesh.attributes['position'].data.foreach_get('vector', positions.ravel())
         # Loop data
         loop_vertex_indices = np.empty(num_loops, dtype=np.int32)
         mesh.loops.foreach_get('vertex_index', loop_vertex_indices)
         normals = np.empty((num_loops, 3), dtype=np.float32)
-        mesh.loops.foreach_get('normal', normals.ravel())
+        mesh.corner_normals.foreach_get('vector', normals.ravel())
         # Triangles
         tri_loop_indices = np.empty(num_tris * 3, dtype=np.int32)
         mesh.loop_triangles.foreach_get('loops', tri_loop_indices)
         tri_loop_indices = tri_loop_indices.reshape(num_tris, 3)
-        tri_material_indices = np.empty(num_tris, dtype=np.int32)
-        mesh.loop_triangles.foreach_get('material_index', tri_material_indices)
+        if (material_indices := mesh.attributes.get('material_index')) is None:
+            tri_material_indices = np.zeros(num_tris, dtype=np.int32)
+        else:
+            face_material_indices = np.empty(len(mesh.polygons), dtype=np.int32)
+            material_indices.data.foreach_get('value', face_material_indices)
+            triangle_faces = np.empty(num_tris, dtype=np.int32)
+            mesh.loop_triangle_polygons.foreach_get('value', triangle_faces)
+            tri_material_indices = face_material_indices[triangle_faces]
 
         uvs = None
         uv_layers = mesh.uv_layers
@@ -224,7 +230,7 @@ class IndexedTriangleSet(Node):
                 uv_keys = sorted(uv_keys)
             uvs = [np.zeros((num_loops, 2), dtype=np.float32) for _ in range(self.final_max_uv_layers)]
             for i, uv_key in enumerate(uv_keys[: self.final_max_uv_layers]):
-                uv_layers[uv_key].data.foreach_get('uv', uvs[i].ravel())
+                uv_layers[uv_key].uv.foreach_get('vector', uvs[i].ravel())
 
         colors = None
         if len(mesh.color_attributes):

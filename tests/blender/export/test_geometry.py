@@ -73,6 +73,18 @@ def _generic(obj, domain, values):
     attr.data.foreach_set("value", values)
 
 
+def _uv(obj, name, values):
+    layer = obj.data.uv_layers.new(name=name)
+    layer.uv.foreach_set("vector", [component for uv in values for component in uv])
+
+
+def _color(obj, domain, values):
+    layer = obj.data.color_attributes.new(name="Paint", type="FLOAT_COLOR", domain=domain)
+    layer.data.foreach_set("color_srgb", [component for color in values for component in color])
+    obj.data.i3d_attributes.color_export = "IF_PRESENT"
+    return [tuple(color.color_srgb) for color in layer.data]
+
+
 def test_linked_shape_keeps_fallback_subset_between_overrides(empty_scene, export_i3d):
     a, b, override_a, override_b = [bpy.data.materials.new(name) for name in ("A", "B", "OverrideA", "OverrideB")]
     source = _triangle_strip(empty_scene, "Source", (a, None, b), (2, 1, 0, 1))
@@ -151,3 +163,131 @@ def test_merge_children_keeps_point_generics_and_scalar_fallbacks(empty_scene, e
         assert [value[0] for value in _values(corners, "g")] == pytest.approx(generics)
         assert _values(corners, "n") == [(0, 0, 1)] * 3
         assert all("bi" not in corner for corner in corners)
+
+
+def test_merge_group_preserves_shared_subsets_and_bind_relationships(empty_scene, export_i3d):
+    shared, root_only, child_only = [bpy.data.materials.new(name) for name in ("Shared", "RootOnly", "ChildOnly")]
+    a = _triangle_strip(empty_scene, "MergeA", (root_only, shared, shared, None), (1, 0, 2, 3))
+    b = _triangle_strip(empty_scene, "MergeB", (shared, child_only, None), (1, 0, 99, -4))
+    c = _triangle_strip(empty_scene, "MergeC", (shared, shared, None), (2, 1))
+    group = empty_scene.i3dio_merge_groups.add()
+    group.name = "SharedSubsets"
+    for height, obj in zip((0, 2, 4), (a, b, c), strict=True):
+        obj.i3d_merge_group_index = 0
+        obj.location = (8, 0, height)
+    group.root = a
+    _generic(a, "POINT", [0.5] * len(a.data.vertices))
+
+    uv0 = [(0, 0), (1, 0), (0, 1)]
+    uv1 = [(0.25, 0.5), (0.5, 0.5), (0.25, 0.75)]
+    _uv(b, "UV0", uv0 * 4)
+    _uv(b, "UV1", uv1 * 4)
+    _uv(c, "UV0", uv0 * 2)
+    b_color = _color(b, "POINT", [(1, 0, 0, 1)] * 12)[:3]
+    c_color = _color(c, "CORNER", [(0, 1, 0, 1), (0, 0, 1, 1), (0, 1, 1, 1)] * 2)[:3]
+    zeros = [(0, 0)] * 3
+    expected_attributes = {
+        "MergeA": (0, zeros, zeros, [(1, 1, 1, 1)] * 3),
+        "MergeB": (2, uv0, uv1, b_color),
+        "MergeC": (4, uv0, zeros, c_color),
+    }
+    expected_draws = {
+        "Shared": [(a.name, 0), (a.name, 2), (b.name, 1), (c.name, 0), (c.name, 1)],
+        "RootOnly": [(a.name, 1)],
+        "i3d_default_material": [(a.name, 3), (b.name, 2), (b.name, 3)],
+        "ChildOnly": [(b.name, 0)],
+    }
+
+    for _ in range(2):
+        root = export_i3d(features_to_export={"MERGE_GROUPS"}, **IDENTITY_AXES).root
+        node, geometry = _shape(root, a.name)
+        assert geometry.find("Vertices").get("singleblendweights") == "true"
+        assert geometry.find("Vertices").get("generic") is None
+        names_by_id = {node.get("nodeId"): node.get("name") for node in root.find("Scene").iter()}
+        bind_names = [names_by_id[node_id] for node_id in node.get("skinBindNodeIds").split()]
+        assert bind_names == [a.name, b.name, c.name]
+        draws = _draws(root, node, geometry)
+        assert [name for name, _ in draws] == list(expected_draws)
+        for name, triangles in draws:
+            for corners, (contributor, face) in zip(triangles, expected_draws[name], strict=True):
+                height, expected_uv0, expected_uv1, expected_color = expected_attributes[contributor]
+                assert _values(corners, "p") == [(x + 3 * face, y, z + height) for x, y, z in TRIANGLE]
+                assert _values(corners, "n") == [(0, 0, 1)] * 3
+                assert _values(corners, "t0") == expected_uv0
+                assert _values(corners, "t1") == expected_uv1
+                for color, expected in zip(_values(corners, "c"), expected_color, strict=True):
+                    assert color == pytest.approx(expected)
+                assert [bind_names[int(corner["bi"])] for corner in corners] == [contributor] * 3
+                assert all("g" not in corner for corner in corners)
+
+
+@pytest.mark.parametrize("apply_modifiers", [True, False])
+def test_geometry_nodes_exports_evaluated_positions_material_and_generic(empty_scene, export_i3d, apply_modifiers):
+    source, evaluated = [bpy.data.materials.new(name) for name in ("SourceMat", "EvaluatedMat")]
+    obj = _mesh(empty_scene, "GeometryNodes", materials=(source,))
+    tree = bpy.data.node_groups.new("Evaluated Geometry", "GeometryNodeTree")
+    tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    input_ = tree.nodes.new("NodeGroupInput")
+    transform = tree.nodes.new("GeometryNodeTransform")
+    transform.inputs["Translation"].default_value = (0, 0, 2)
+    material = tree.nodes.new("GeometryNodeSetMaterial")
+    material.inputs["Material"].default_value = evaluated
+    store = tree.nodes.new("GeometryNodeStoreNamedAttribute")
+    store.domain = "POINT"
+    store.data_type = "FLOAT"
+    store.inputs["Name"].default_value = "generic"
+    store.inputs["Value"].default_value = 0.375
+    output = tree.nodes.new("NodeGroupOutput")
+    nodes = (input_, transform, material, store, output)
+    for previous, next_node in zip(nodes, nodes[1:]):
+        tree.links.new(previous.outputs["Geometry"], next_node.inputs["Geometry"])
+    obj.modifiers.new("Evaluated Geometry", "NODES").node_group = tree
+
+    root = export_i3d(apply_modifiers=apply_modifiers, **IDENTITY_AXES).root
+    node, geometry = _shape(root, obj.name)
+    [(name, [corners])] = _draws(root, node, geometry)
+    if apply_modifiers:
+        assert name == evaluated.name
+        assert _values(corners, "p") == [(x, y, z + 2) for x, y, z in TRIANGLE]
+        assert _values(corners, "g") == [(0.375,)] * 3
+    else:
+        assert name == source.name
+        assert _values(corners, "p") == list(TRIANGLE)
+        assert all("g" not in corner for corner in corners)
+
+
+def test_skin_weights_and_bone_indices_remain_distinct_in_weld(empty_scene, export_i3d):
+    armature = bpy.data.armatures.new("Rig")
+    rig = bpy.data.objects.new("Rig", armature)
+    empty_scene.collection.objects.link(rig)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    for name, z in (("BoneA", 0), ("BoneB", 1)):
+        bone = armature.edit_bones.new(name)
+        bone.head, bone.tail = (0, 0, z), (0, 1, z)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    obj = _mesh(empty_scene, "Skinned", TRIANGLE * 3, ((0, 1, 2), (3, 4, 5), (6, 7, 8)))
+    obj.modifiers.new("Armature", "ARMATURE").object = rig
+    a = obj.vertex_groups.new(name="BoneA")
+    b = obj.vertex_groups.new(name="BoneB")
+    for start, weight in ((0, 0.8), (3, 0.6), (6, 0.2)):
+        vertices = list(range(start, start + 3))
+        a.add(vertices, weight, "REPLACE")
+        b.add(vertices, 1 - weight, "REPLACE")
+
+    root = export_i3d(features_to_export={"SKINNED_MESHES"}, **IDENTITY_AXES).root
+    node, geometry = _shape(root, obj.name)
+    names_by_id = {element.get("nodeId"): element.get("name") for element in root.find("Scene").iter()}
+    binds = [names_by_id[node_id] for node_id in node.get("skinBindNodeIds").split()]
+    assert set(binds) == {"BoneA", "BoneB"}
+    [(material, triangles)] = _draws(root, node, geometry)
+    assert material == "i3d_default_material"
+    expected = (("BoneA", "BoneB", 0.8), ("BoneA", "BoneB", 0.6), ("BoneB", "BoneA", 0.8))
+    for corners, (first, second, weight) in zip(triangles, expected, strict=True):
+        assert _values(corners, "p") == list(TRIANGLE)
+        for corner in corners:
+            indices = [int(index) for index in corner["bi"].split()]
+            assert [binds[index] for index in indices[:2]] == [first, second]
+            assert list(map(float, corner["bw"].split())) == pytest.approx((weight, 1 - weight, 0, 0))
