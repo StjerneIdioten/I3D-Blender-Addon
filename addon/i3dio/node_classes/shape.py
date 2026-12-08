@@ -488,7 +488,6 @@ class IndexedTriangleSet(Node):
         self.logger.debug("Grouping all triangles by final material subset...")
 
         # Extract & pad mesh data
-        padded_mesh_data_cache = {}
         extracted_mesh_data: list[tuple[dict, MeshExtraction]] = []
         for entry in meshes_to_process:
             ev: EvaluatedMesh = entry['evaluated_mesh']
@@ -498,16 +497,8 @@ class IndexedTriangleSet(Node):
                 self.logger.warning(f"Object {object_name!r} has no valid mesh data. Skipping.")
                 continue
             if needs_padding:
-                mesh_id = id(mesh_data)
-                if mesh_id not in padded_mesh_data_cache:
-                    self.logger.debug(f"Padding mesh data for {object_name!r}")
-                    # In case of multiple meshes, we need to ensure that all of them have same amount of uvs & colors
-                    padded_mesh_data_cache[mesh_id] = self._pad_mesh_data(mesh_data, object_name)
-                final_mesh_data = padded_mesh_data_cache[mesh_id]
-            else:
-                final_mesh_data = mesh_data
-            # Store both entry and its mesh data for later use
-            extracted_mesh_data.append((entry, final_mesh_data))
+                mesh_data = self._pad_mesh_data(mesh_data, object_name)
+            extracted_mesh_data.append((entry, mesh_data))
 
         # Assign triangles to subsets by material
         subset_data_to_process: defaultdict[list[TriangleAssignment]] = defaultdict(list)
