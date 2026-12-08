@@ -1,4 +1,3 @@
-import os
 import shutil
 from inspect import isabstract
 from pathlib import Path
@@ -27,7 +26,7 @@ class File(Node):
             raise TypeError(f"{cls.__name__} must define MODHUB_FOLDER")
 
     def __init__(self, id_: int, i3d: I3D, filepath: str):
-        self.blender_path = filepath  # This should be supplied as the normal blender relative path
+        self.blender_path = filepath
         self.resolved_path: Path | None = None
         self.file_name = bpy.path.basename(self.blender_path)
         self._xml_element = None
@@ -56,47 +55,45 @@ class File(Node):
         super()._create_xml_element()
 
     def _resolve_filepath(self):
-        """
-        Resolves the file path for export.
-        - FS data files always reference as $data and are never copied.
-        - Other files are copied if copy_files is enabled.
-        - Otherwise, relative to blend or absolute.
-        """
-        if (source_path := utility.as_source_path(self.blender_path)) is None:
+        """Resolve the exported reference and check the resource it will load."""
+        i3d_folder = self.i3d.paths['i3d_folder']
+        copy_files = self.i3d.settings.get('copy_files', False)
+        # Without copying, references preserve the saved blend's layout at the export destination.
+        reference_folder = i3d_folder if copy_files else (self.i3d.paths['blend_folder'] or i3d_folder)
+        self.resolved_path, path = utility.i3d_reference(
+            self.blender_path, reference_folder, game_dir=self.i3d.game_data_dir
+        )
+        if not (built_in := utility.is_fs_builtin_path(self.resolved_path)):
+            if copy_files:
+                self._copy_file(path)
+                return
+            path = i3d_folder / self.resolved_path
+
+        if path is None:
             self.logger.warning(
-                f"Could not resolve source path for {self.blender_path!r}. "
-                "If this is a $data path, check that the FS data path is configured."
+                f"Could not verify {self.resolved_path.as_posix()!r} because the FS data folder is unavailable."
             )
-        elif not source_path.exists():
-            self.logger.warning(f"File {source_path!r} does not exist. The exported I3D may reference a missing file.")
-
-        self.resolved_path = utility.as_export_path(self.blender_path)
-        if utility.is_fs_builtin_path(self.resolved_path):
-            self.logger.info(f"Resolved as FS $data path: {self.resolved_path}")
-            return
-
-        if self.i3d.settings.get('copy_files', False):
-            self._copy_file(source_path)
-            return
+        elif (
+            utility.runtime_file(
+                path, texture=isinstance(self, Image), game_dir=self.i3d.game_data_dir if built_in else None
+            )
+            is None
+        ):
+            self.logger.warning(f"No file found for {path!r}. The exported I3D may reference a missing file.")
 
         self.logger.info(f"Resolved filepath: {self.resolved_path}")
 
         if self.resolved_path.is_absolute():
             self.logger.warning(
-                f"File {self.blender_path!r} is outside the blend file folder; using absolute path in I3D."
+                f"File {self.blender_path!r} is on another drive or share; using an absolute path in I3D."
             )
 
-    def _copy_file(self, source_path: Path | None):
-        i3d_folder = Path(self.i3d.paths['i3d_folder'])
-        write_directory = i3d_folder
+    def _copy_file(self, source_path: Path):
+        i3d_folder = self.i3d.paths['i3d_folder']
         write_path_full: Path | None = None
         self.logger.info("is not an FS builtin and will be copied")
 
-        if source_path is None:
-            self.logger.warning(f"Cannot copy {self.blender_path!r} because the source path could not be resolved")
-            return
-
-        if not source_path.exists():
+        if not source_path.is_file():
             self.logger.warning(f"File {source_path!r} does not exist, cannot copy")
             return
 
@@ -112,12 +109,17 @@ class File(Node):
             case 'BLENDER':
                 self.logger.debug("will be copied using the 'BLENDER' hierarchy structure")
 
-                blend_dir = Path(bpy.data.filepath).parent.resolve(strict=False)
-                try:
-                    relative_file_path = Path(os.path.relpath(source_path, blend_dir))
-                except ValueError:
+                blend_dir = self.i3d.paths['blend_folder']
+                if blend_dir is None:
+                    self.logger.warning("Copying with the BLENDER file structure requires a saved blend file")
+                    return
+                relative_file_path = utility.relative_or_absolute_path(
+                    source_path.parent.resolve() / source_path.name, blend_dir
+                )
+                if relative_file_path.is_absolute():
                     self.logger.debug(
-                        "File is on another drive than the .blend file. Defaulting to absolute path and no copying."
+                        "File is on another drive or share than the .blend file. "
+                        "Defaulting to absolute path and no copying."
                     )
                     self.resolved_path = source_path
                     return

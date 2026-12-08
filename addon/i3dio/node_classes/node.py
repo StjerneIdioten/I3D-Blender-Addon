@@ -313,7 +313,9 @@ class TransformGroupNode(SceneGraphNode):
             )
             return
         self.logger.debug(f"Reference path: {reference_path!r}")
-        self._write_attribute('referenceId', self.i3d.add_file_reference(reference_path))
+        self._write_attribute(
+            'referenceId', self.i3d.add_file_reference(reference_path, library=self.blender_object.library)
+        )
         if not (runtime_loaded := self.blender_object.i3d_reference.runtime_loaded):
             # Default is True so only write if False
             self._write_attribute('referenceRuntimeLoaded', runtime_loaded)
