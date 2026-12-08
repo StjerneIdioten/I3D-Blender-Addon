@@ -263,7 +263,7 @@ class IndexedTriangleSet(Node):
                     )
 
         # NOTE: Vertex groups are stored on the object and not the mesh
-        vert_bone_indices, vert_bone_weights = self._extract_skinning_data(mesh, obj)
+        vert_bone_indices, vert_bone_weights = self._extract_skinning_data(mesh, obj, loop_vertex_indices)
 
         return MeshExtraction(
             positions=positions,
@@ -280,7 +280,7 @@ class IndexedTriangleSet(Node):
         )
 
     def _extract_skinning_data(
-        self, mesh: bpy.types.Mesh, mesh_object: bpy.types.Object
+        self, mesh: bpy.types.Mesh, mesh_object: bpy.types.Object, loop_vertex_indices: np.ndarray
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
         """Extracts, processes, and normalizes skinning data for up to 4 bone influences."""
         if not self.bone_mapping:
@@ -297,15 +297,15 @@ class IndexedTriangleSet(Node):
             vg.index: self.bone_mapping[vg.name] for vg in mesh_object.vertex_groups if vg.name in self.bone_mapping
         }
         if not vg_map:
-            self.logger.warning(
+            self.logger.debug(
                 f"Object {mesh_object.name!r} (mesh {mesh.name!r}) is skinned "
                 "but has no vertex groups matching the armature bones."
             )
             return None, None
 
         # The 'skinBindNodeIds' attribute must be sorted by node ID. This creates the final mapping.
-        self.final_skin_bind_node_ids = sorted(vg_map.values())
-        node_id_to_final_index = {node_id: i for i, node_id in enumerate(self.final_skin_bind_node_ids)}
+        bind_node_ids = sorted(vg_map.values())
+        node_id_to_final_index = {node_id: i for i, node_id in enumerate(bind_node_ids)}
 
         # Extract all raw weight data from the mesh vertices
         groups_per_vert = np.array([len(v.groups) for v in mesh.vertices], dtype=np.int32)
@@ -371,8 +371,11 @@ class IndexedTriangleSet(Node):
 
         # Normalize weights so each vertex's influences sum to 1.0
         row_sums = final_weights.sum(axis=1, keepdims=True)
+        if not (row_sums[loop_vertex_indices] > 0).any():
+            return None, None
         # Avoid division by zero for vertices with no valid weights assigned
         np.divide(final_weights, row_sums, out=final_weights, where=row_sums != 0)
+        self.final_skin_bind_node_ids = bind_node_ids
         return final_indices, final_weights
 
     def _get_vertex_buffer_dtype(self) -> np.dtype:
@@ -387,7 +390,7 @@ class IndexedTriangleSet(Node):
             fields.append(('color', '(4,)f4'))  # RGBA color as a vector of 4 floats
         if self.is_merge_group or self.is_generic or self.is_geo_nodes_generic:
             fields.append(('id', 'f4'))
-        if self.bone_mapping is not None:
+        if self.final_skin_bind_node_ids:
             fields.extend(
                 [
                     ('blend_indices', '(4,)i4'),  # Vector of 4 ints
@@ -544,6 +547,7 @@ class IndexedTriangleSet(Node):
         producing packed, unique vertices and triangle indices for export.
         """
         self.logger.info(f"Starting Subset-by-Subset processing of {len(meshes_to_process)} mesh blocks.")
+        self.final_skin_bind_node_ids.clear()
 
         # Max 4 UV layers allowed per mesh
         self.final_max_uv_layers = min(
@@ -745,7 +749,7 @@ class IndexedTriangleSet(Node):
         elif self.is_merge_group:
             self.logger.debug(f"Setting singleblendweights to True for merge group {self.name!r}")
             self._write_attribute('singleblendweights', True, 'vertices')
-        elif self.bone_mapping is not None:
+        elif self.final_skin_bind_node_ids:
             self.logger.debug(f"Setting blendweights to True for skinned shape {self.name!r}")
             self._write_attribute('blendweights', True, 'vertices')
 
@@ -768,7 +772,7 @@ class IndexedTriangleSet(Node):
                     vertex_attributes['g'] = f"{vert_row['id']}"
                 elif self.is_merge_group:
                     vertex_attributes['bi'] = f"{int(vert_row['id'])}"
-            elif self.bone_mapping is not None:
+            elif self.final_skin_bind_node_ids:
                 vertex_attributes['bw'] = " ".join(f"{w:.6g}" for w in vert_row['blend_weights'])
                 vertex_attributes['bi'] = " ".join(str(i) for i in vert_row['blend_indices'])
 

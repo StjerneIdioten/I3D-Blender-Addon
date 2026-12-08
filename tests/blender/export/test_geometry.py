@@ -259,18 +259,67 @@ def test_geometry_nodes_exports_evaluated_positions_material_and_generic(empty_s
         assert all("g" not in corner for corner in corners)
 
 
-def test_skin_weights_and_bone_indices_remain_distinct_in_weld(empty_scene, export_i3d):
+def _armature(scene, bones=("BoneA", "BoneB")):
     armature = bpy.data.armatures.new("Rig")
     rig = bpy.data.objects.new("Rig", armature)
-    empty_scene.collection.objects.link(rig)
+    scene.collection.objects.link(rig)
     bpy.context.view_layer.objects.active = rig
-    bpy.ops.object.mode_set(mode="EDIT")
-    for name, z in (("BoneA", 0), ("BoneB", 1)):
-        bone = armature.edit_bones.new(name)
-        bone.head, bone.tail = (0, 0, z), (0, 1, z)
-    bpy.ops.object.mode_set(mode="OBJECT")
+    if bones:
+        bpy.ops.object.mode_set(mode="EDIT")
+        for z, name in enumerate(bones):
+            bone = armature.edit_bones.new(name)
+            bone.head, bone.tail = (0, 0, z), (0, 1, z)
+        bpy.ops.object.mode_set(mode="OBJECT")
+    return rig
 
-    obj = _mesh(empty_scene, "Skinned", TRIANGLE * 3, ((0, 1, 2), (3, 4, 5), (6, 7, 8)))
+
+@pytest.mark.parametrize(
+    ("bones", "vertex_groups", "weighted_vertices"),
+    [
+        ((), (("BoneA", 1.0),), [0, 1, 2]),
+        (("BoneA",), (), [0, 1, 2]),
+        (("BoneA",), (("Unmatched", 1.0),), [0, 1, 2]),
+        (("BoneA",), (("BoneA", None),), [0, 1, 2]),
+        (("BoneA",), (("BoneA", None), ("Unmatched", 1.0)), [0, 1, 2]),
+        (("BoneA",), (("BoneA", 0.0),), [0, 1, 2]),
+        (("BoneA",), (("BoneA", 1.0),), [3]),
+    ],
+    ids=(
+        "no-bones",
+        "no-groups",
+        "unmatched",
+        "empty",
+        "weights-only-in-unmatched-group",
+        "zero-weights",
+        "loose-vertex",
+    ),
+)
+def test_armature_with_no_positive_matching_weights_exports_without_skinning(
+    empty_scene, export_i3d, addon_log, bones, vertex_groups, weighted_vertices
+):
+    rig = _armature(empty_scene, bones)
+    obj = _mesh(empty_scene, "Unweighted", (*TRIANGLE, (2, 0, 0)))
+    obj.modifiers.new("Armature", "ARMATURE").object = rig
+    for name, weight in vertex_groups:
+        group = obj.vertex_groups.new(name=name)
+        if weight is not None:
+            group.add(weighted_vertices, weight, "REPLACE")
+
+    root = export_i3d(features_to_export={"SKINNED_MESHES"}, **IDENTITY_AXES).root
+    node, geometry = _shape(root, obj.name)
+    assert node.get("skinBindNodeIds") is None
+    assert geometry.find("Vertices").get("blendweights") is None
+    [(material, [corners])] = _draws(root, node, geometry)
+    assert material == "i3d_default_material"
+    assert _values(corners, "p") == list(TRIANGLE)
+    assert all("bi" not in corner and "bw" not in corner for corner in corners)
+    assert any("Exporting without skinning" in record.getMessage() for record in addon_log.records)
+
+
+def test_skin_weights_and_bone_indices_remain_distinct_in_weld(empty_scene, export_i3d):
+    rig = _armature(empty_scene)
+
+    obj = _mesh(empty_scene, "Skinned", TRIANGLE * 4, ((0, 1, 2), (3, 4, 5), (6, 7, 8), (9, 10, 11)))
     obj.modifiers.new("Armature", "ARMATURE").object = rig
     a = obj.vertex_groups.new(name="BoneA")
     b = obj.vertex_groups.new(name="BoneB")
@@ -286,13 +335,18 @@ def test_skin_weights_and_bone_indices_remain_distinct_in_weld(empty_scene, expo
     assert set(binds) == {"BoneA", "BoneB"}
     [(material, triangles)] = _draws(root, node, geometry)
     assert material == "i3d_default_material"
+    assert len(triangles) == 4
     expected = (("BoneA", "BoneB", 0.8), ("BoneA", "BoneB", 0.6), ("BoneB", "BoneA", 0.8))
-    for corners, (first, second, weight) in zip(triangles, expected, strict=True):
+    for corners, (first, second, weight) in zip(triangles[:3], expected, strict=True):
         assert _values(corners, "p") == list(TRIANGLE)
         for corner in corners:
             indices = [int(index) for index in corner["bi"].split()]
             assert [binds[index] for index in indices[:2]] == [first, second]
             assert list(map(float, corner["bw"].split())) == pytest.approx((weight, 1 - weight, 0, 0))
+    assert _values(triangles[3], "p") == list(TRIANGLE)
+    assert _values(triangles[3], "bw") == [(0, 0, 0, 0)] * 3
+    for corner in triangles[3]:
+        assert all(0 <= int(index) < len(binds) for index in corner["bi"].split())
 
 
 def test_tessellated_merge_group_preserves_seams_and_subset_local_draws(empty_scene, export_i3d):

@@ -215,4 +215,7 @@ class SkinnedMeshShapeNode(ShapeNode):
             self.logger.debug(f"Writing Skin bind IDs: {skin_bind_ids}")
             self._write_attribute('skinBindNodeIds', skin_bind_ids)
         else:
-            self.logger.warning(f"Mesh '{self.name}' is skinned but no matching bones were found in vertex groups.")
+            self.logger.warning(
+                f"Mesh {self.name!r} has no positive weights on exported vertices for matching armature bones. "
+                "Exporting without skinning."
+            )
