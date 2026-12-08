@@ -165,7 +165,8 @@ def test_merge_children_keeps_point_generics_and_scalar_fallbacks(empty_scene, e
         assert all("bi" not in corner for corner in corners)
 
 
-def test_merge_group_preserves_shared_subsets_and_bind_relationships(empty_scene, export_i3d):
+@pytest.mark.parametrize("alphabetic_uvs", [False, True])
+def test_merge_group_preserves_shared_subsets_and_bind_relationships(empty_scene, export_i3d, alphabetic_uvs):
     shared, root_only, child_only = [bpy.data.materials.new(name) for name in ("Shared", "RootOnly", "ChildOnly")]
     a = _triangle_strip(empty_scene, "MergeA", (root_only, shared, shared, None), (1, 0, 2, 3))
     b = _triangle_strip(empty_scene, "MergeB", (shared, child_only, None), (1, 0, 99, -4))
@@ -180,15 +181,16 @@ def test_merge_group_preserves_shared_subsets_and_bind_relationships(empty_scene
 
     uv0 = [(0, 0), (1, 0), (0, 1)]
     uv1 = [(0.25, 0.5), (0.5, 0.5), (0.25, 0.75)]
-    _uv(b, "UV0", uv0 * 4)
-    _uv(b, "UV1", uv1 * 4)
+    _uv(b, "Z", uv0 * 4)
+    _uv(b, "A", uv1 * 4)
     _uv(c, "UV0", uv0 * 2)
     b_color = _color(b, "POINT", [(1, 0, 0, 1)] * 12)[:3]
     c_color = _color(c, "CORNER", [(0, 1, 0, 1), (0, 0, 1, 1), (0, 1, 1, 1)] * 2)[:3]
     zeros = [(0, 0)] * 3
+    first_uv, second_uv = (uv1, uv0) if alphabetic_uvs else (uv0, uv1)
     expected_attributes = {
         "MergeA": (0, zeros, zeros, [(1, 1, 1, 1)] * 3),
-        "MergeB": (2, uv0, uv1, b_color),
+        "MergeB": (2, first_uv, second_uv, b_color),
         "MergeC": (4, uv0, zeros, c_color),
     }
     expected_draws = {
@@ -199,7 +201,7 @@ def test_merge_group_preserves_shared_subsets_and_bind_relationships(empty_scene
     }
 
     for _ in range(2):
-        root = export_i3d(features_to_export={"MERGE_GROUPS"}, **IDENTITY_AXES).root
+        root = export_i3d(features_to_export={"MERGE_GROUPS"}, alphabetic_uvs=alphabetic_uvs, **IDENTITY_AXES).root
         node, geometry = _shape(root, a.name)
         assert geometry.find("Vertices").get("singleblendweights") == "true"
         assert geometry.find("Vertices").get("generic") is None

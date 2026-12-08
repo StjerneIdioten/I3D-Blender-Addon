@@ -1,4 +1,3 @@
-import dataclasses
 from collections import ChainMap, OrderedDict
 from dataclasses import dataclass
 from typing import ClassVar
@@ -69,14 +68,15 @@ class EvaluatedMesh:
 
 @dataclass
 class MeshExtraction:
-    loop_positions: np.ndarray  # (num_loops, 3) positions per face corner (loop)
+    positions: np.ndarray  # (num_verts, 3)
     normals: np.ndarray  # (num_loops, 3) normals per face corner (loop)
-    uvs: np.ndarray | None  # List of (num_loops, 2) UV arrays or None
-    colors: np.ndarray | None  # (num_loops, 4) RGBA or None
+    uvs: list[np.ndarray]  # Each layer has shape (num_loops, 2)
+    colors: np.ndarray | None  # (num_verts or num_loops, 4) RGBA
+    colors_per_point: bool
     loop_vertex_indices: np.ndarray  # (num_loops,) mapping loop to vertex
     blend_indices: np.ndarray | None  # (num_verts, 4) or None
     blend_weights: np.ndarray | None  # (num_verts, 4) or None
-    generic_values: np.ndarray | None  # (num_loops,) or None, used for generic meshes (geo nodes)
+    generic_values: np.ndarray | None  # (num_verts,) or None, used for generic meshes (geo nodes)
     triangle_loop_indices: np.ndarray  # (num_tris, 3) indices of loops for each triangle
     tri_material_indices: np.ndarray  # (num_tris,) material slot for each triangle
 
@@ -222,30 +222,28 @@ class IndexedTriangleSet(Node):
             mesh.loop_triangle_polygons.foreach_get('value', triangle_faces)
             tri_material_indices = face_material_indices[triangle_faces]
 
-        uvs = None
+        uvs = []
         uv_layers = mesh.uv_layers
         uv_keys = list(uv_layers.keys())
-        if uv_keys:
-            if self.i3d.get_setting('alphabetic_uvs'):
-                uv_keys = sorted(uv_keys)
-            uvs = [np.zeros((num_loops, 2), dtype=np.float32) for _ in range(self.final_max_uv_layers)]
-            for i, uv_key in enumerate(uv_keys[: self.final_max_uv_layers]):
-                uv_layers[uv_key].uv.foreach_get('vector', uvs[i].ravel())
+        if self.i3d.get_setting('alphabetic_uvs'):
+            uv_keys.sort()
+        for uv_key in uv_keys[: self.final_max_uv_layers]:
+            uv = np.empty((num_loops, 2), dtype=np.float32)
+            uv_layers[uv_key].uv.foreach_get('vector', uv.ravel())
+            uvs.append(uv)
 
         colors = None
+        colors_per_point = False
         if len(mesh.color_attributes):
             # Fallback to first layer if no active color layer is set
             color_layer = mesh.color_attributes.active_color or mesh.color_attributes[0]
-            match color_layer.domain:
-                case 'CORNER':  # Color data stored per corner (loop)
-                    colors = np.empty((num_loops, 4), dtype=np.float32)
-                    color_layer.data.foreach_get('color_srgb', colors.ravel())
-                case 'POINT':  # Color data stored per vertex
-                    verts_colors = np.empty((num_verts, 4), dtype=np.float32)
-                    color_layer.data.foreach_get('color_srgb', verts_colors.ravel())
-                    colors = verts_colors[loop_vertex_indices]
-                case _:
-                    self.logger.warning(f"Unsupported color domain '{color_layer.domain}' for mesh {mesh.name!r}.")
+            domain = color_layer.domain
+            if domain in {'POINT', 'CORNER'}:
+                colors_per_point = domain == 'POINT'
+                colors = np.empty((num_verts if colors_per_point else num_loops, 4), dtype=np.float32)
+                color_layer.data.foreach_get('color_srgb', colors.ravel())
+            else:
+                self.logger.warning(f"Unsupported color domain '{domain}' for mesh {mesh.name!r}.")
 
         generic_values = None
         if (generic_layer := mesh.attributes.get('generic')) is not None:
@@ -268,10 +266,11 @@ class IndexedTriangleSet(Node):
         vert_bone_indices, vert_bone_weights = self._extract_skinning_data(mesh, obj)
 
         return MeshExtraction(
-            loop_positions=positions[loop_vertex_indices],
+            positions=positions,
             normals=normals,
             uvs=uvs,
             colors=colors,
+            colors_per_point=colors_per_point,
             loop_vertex_indices=loop_vertex_indices,
             blend_indices=vert_bone_indices,
             blend_weights=vert_bone_weights,
@@ -397,53 +396,31 @@ class IndexedTriangleSet(Node):
             )
         return np.dtype(fields)
 
-    def _pad_mesh_data(self, mesh_data: MeshExtraction, obj_name: str) -> MeshExtraction:
-        """Pads the mesh data to ensure it has the correct number of UVs and colors."""
+    def _warn_about_missing_layers(self, mesh_data: MeshExtraction, obj_name: str) -> None:
+        """Warn when a contributor uses the subset's UV or color defaults."""
         group_type = "Shape"
         if self.is_merge_group:
             group_type = "Merge Group"
         elif self.is_generic:
             group_type = "Merge Children (generic)"
 
-        max_uvs = self.final_max_uv_layers
-        padded_uvs = mesh_data.uvs
-        padded_colors = mesh_data.colors
-        nothing_to_pad = True
-
         if self.final_has_uvs:
-            if padded_uvs is None:
+            if not mesh_data.uvs:
                 self.logger.warning(
                     f"{group_type} Inconsistency: Object {obj_name!r} has no UV layers, "
                     f"but other meshes in the group do. Padding with defaults."
                 )
-                padded_uvs = [np.zeros((len(mesh_data.loop_positions), 2), dtype=np.float32) for _ in range(max_uvs)]
-                nothing_to_pad = False
-            elif len(padded_uvs) < max_uvs:
+            elif len(mesh_data.uvs) < self.final_max_uv_layers:
                 self.logger.warning(
                     f"{group_type} Inconsistency: Object {obj_name!r} has fewer UVs than expected. "
-                    f"Padding with zeros to match {max_uvs} UV layers."
+                    f"Padding with zeros to match {self.final_max_uv_layers} UV layers."
                 )
-                padded_uvs = list(padded_uvs) + [
-                    np.zeros((len(mesh_data.loop_positions), 2), dtype=np.float32)
-                    for _ in range(max_uvs - len(padded_uvs))
-                ]
-                nothing_to_pad = False
 
-        if self.should_pad_colors and padded_colors is None:
+        if self.should_pad_colors and mesh_data.colors is None:
             self.logger.warning(
                 f"{group_type} Inconsistency: Object {obj_name!r} has no color attributes, "
                 f"but other meshes in the group do. Padding with defaults."
             )
-            padded_colors = np.ones((len(mesh_data.loop_positions), 4), dtype=np.float32)
-            nothing_to_pad = False
-
-        if nothing_to_pad:
-            self.logger.debug(
-                f"{group_type} Object {obj_name!r} has correct number of UVs and colors, no padding needed."
-            )
-            return mesh_data
-
-        return dataclasses.replace(mesh_data, uvs=padded_uvs, colors=padded_colors)
 
     def _get_fallback_material(
         self, obj_name: str, slots: list[bpy.types.Material | None], slot_index: int
@@ -517,20 +494,20 @@ class IndexedTriangleSet(Node):
             loops = tri_loops.reshape(-1)
             end = start + loops.size
             dots = subset_dots[start:end]
-            dots['position'] = data.loop_positions[loops]
+            vertices = data.loop_vertex_indices[loops]
+            dots['position'] = data.positions[vertices]
             dots['normal'] = data.normals[loops]
 
-            if self.final_has_uvs and data.uvs is not None:
-                for i, uv in enumerate(data.uvs[: self.final_max_uv_layers]):
-                    dots[f'uv{i}'] = uv[loops]
-            if self.export_colors and data.colors is not None:
-                dots['color'] = data.colors[loops]
+            for i in range(self.final_max_uv_layers):
+                dots[f'uv{i}'] = data.uvs[i][loops] if i < len(data.uvs) else 0.0
+            if self.export_colors:
+                color_indices = vertices if data.colors_per_point else loops
+                dots['color'] = data.colors[color_indices] if data.colors is not None else 1.0
             if data.generic_values is not None:
-                dots['id'] = data.generic_values[data.loop_vertex_indices[loops]]
+                dots['id'] = data.generic_values[vertices]
             elif self.is_merge_group or self.is_generic:
                 dots['id'] = id_value
             elif self.bone_mapping is not None and data.blend_indices is not None:
-                vertices = data.loop_vertex_indices[loops]
                 dots['blend_indices'] = data.blend_indices[vertices]
                 dots['blend_weights'] = data.blend_weights[vertices]
             start = end
@@ -563,7 +540,7 @@ class IndexedTriangleSet(Node):
         # Group ALL triangles from ALL meshes by material
         self.logger.debug("Grouping all triangles by final material subset...")
 
-        # Extract & pad mesh data
+        # Extract mesh data in its original domains. Apply defaults when packing.
         extracted_mesh_data: list[tuple[dict, MeshExtraction]] = []
         for entry in meshes_to_process:
             ev: EvaluatedMesh = entry['evaluated_mesh']
@@ -573,7 +550,7 @@ class IndexedTriangleSet(Node):
                 self.logger.warning(f"Object {object_name!r} has no valid mesh data. Skipping.")
                 continue
             if needs_padding:
-                mesh_data = self._pad_mesh_data(mesh_data, object_name)
+                self._warn_about_missing_layers(mesh_data, object_name)
             extracted_mesh_data.append((entry, mesh_data))
 
         self.is_geo_nodes_generic = any(data.generic_values is not None for _, data in extracted_mesh_data)
