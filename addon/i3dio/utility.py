@@ -75,8 +75,7 @@ def isclose_value(a: object, b: object, *, abs_tol: float = FLOAT_EXPORT_TOLERAN
 
 
 def ext_user_dir(subpath: str = "", create: bool = True) -> Path:
-    """
-    Returns the extension's per-user writable directory (or a subdir).
+    """Returns the extension's per-user writable directory (or a subdir).
     Creates missing directories when create=True.
     """
     return Path(bpy.utils.extension_path_user(__package__, path=subpath, create=create))
@@ -88,114 +87,58 @@ def normalize_path_separators(filepath: str | Path) -> str:
 
 
 def is_fs_builtin_path(filepath: str | Path) -> bool:
-    """
-    Returns True if the path uses the Farming Simulator '$data' prefix.
+    """Returns True if the path uses the Farming Simulator '$data' prefix.
     This only checks path syntax. It does not check whether the file exists.
     """
     path_str = normalize_path_separators(filepath)
     return path_str == "$data" or path_str.startswith("$data/")
 
 
-def _resolve_existing_fs_source_path(source_path: Path, fs_data_path: Path) -> Path:
-    """Use an existing .dds texture when an FS data .png source reference is missing."""
-    if source_path.exists() or source_path.suffix.lower() != ".png" or not source_path.is_relative_to(fs_data_path):
-        return source_path
-
-    dds_path = source_path.with_suffix(".dds")
-    return dds_path if dds_path.exists() else source_path
+class InvalidGamePathError(ValueError):
+    """An invalid or escaping $data reference."""
 
 
-def fs_builtin_to_disk_path(filepath: str | Path) -> Path | None:
-    """
-    Converts a '$data/...' path to a real disk path using the configured FS data path.
-    Returns None if the supplied path is not a '$data' path or if the FS data path is not configured.
-    """
-    if not is_fs_builtin_path(filepath):
-        return None
-    if not (fs_data_path := get_fs_data_path()):
-        return None
-    fs_data_path = Path(bpy.path.abspath(fs_data_path)).resolve(strict=False)
-    relative_path = normalize_path_separators(filepath).removeprefix("$data").lstrip("/")
-    return _resolve_existing_fs_source_path(fs_data_path / relative_path, fs_data_path)
+def i3d_reference_directory(i3d_path: str | Path) -> Path:
+    """Return the directory used to interpret relative filenames in the export."""
+    directory = Path(i3d_path).absolute().parent
+    # Windows normalizes '..' before following junctions. POSIX follows symlinks first.
+    return directory if os.name == "nt" else directory.resolve()
 
 
-def as_source_path(filepath: str | Path) -> Path | None:
-    """
-    Resolves a Blender/user path to the actual disk path used for validation/copying.
-    - '$data/...' paths are resolved through the configured FS data path.
-    - Blender relative paths like '//textures/foo.dds' are resolved with bpy.path.abspath.
-    - Absolute paths stay absolute.
+def i3d_reference(path: str | Path, directory: Path, *, game_dir: Path | None) -> tuple[Path, Path | None]:
+    """Return the I3D reference for the given path base and its source disk path."""
+    if is_fs_builtin_path(path):
+        relative = Path(normalize_path_separators(path).partition("/")[2])
+    else:
+        source = Path(path)
+        if ".." in source.parts:
+            source = source.parent.resolve() / source.name
+        if game_dir is None or not source.is_relative_to(game_dir):
+            return relative_or_absolute_path(source, directory), source
+        relative = source.relative_to(game_dir)
 
-    Returns None if the source cannot be resolved, e.g. '$data' path but no FS data path is configured.
-    """
-    if is_fs_builtin_path(filepath):
-        return fs_builtin_to_disk_path(filepath)
-    source_path = Path(bpy.path.abspath(str(filepath))).resolve(strict=False)
-    if fs_data_pref := get_fs_data_path():
-        fs_data_path = Path(bpy.path.abspath(str(fs_data_pref))).resolve(strict=False)
-        return _resolve_existing_fs_source_path(source_path, fs_data_path)
-    return source_path
-
-
-def as_fs_relative_path(filepath: str | Path) -> Path:
-    """
-    Checks if a filepath is relative to the FS data directory
-
-    Checks the addon settings for the FS installation path and compares that with the supplied filepath, to see if it
-    originates from within that directory.
-
-    Args:
-        filepath (str | Path): The filepath to check.
-    Returns:
-        Path: The `$data`-replaced path if applicable, or a cleaned-up absolute path.
-    """
-    if is_fs_builtin_path(filepath):
-        return Path(normalize_path_separators(filepath))
-    # Resolve the absolute, normalized path to the FS data directory (if set)
-    fs_data_pref = get_fs_data_path()
-    target_path = Path(bpy.path.abspath(str(filepath))).resolve(strict=False)
-    if fs_data_pref:
-        fs_data_path = Path(bpy.path.abspath(str(fs_data_pref))).resolve(strict=False)
-        try:  # Return $data-prefixed path if inside FS data directory
-            relative_to_fs = target_path.relative_to(fs_data_path)
-            return Path('$data') / relative_to_fs
-        except ValueError:
-            pass  # Not inside FS data directory
-    return target_path
+    if relative.anchor or not relative.parts or ".." in relative.parts:
+        raise InvalidGamePathError(f"Expected a file path contained within $data: {path}")
+    return Path("$data") / relative, game_dir / relative if game_dir is not None else None
 
 
-def as_export_path(filepath: str | Path) -> Path:
-    """
-    Resolves the export path for a file, for compatibility with Giants Editor and modding workflows.
-
-    Priority:
-      - If inside the Farming Simulator (FS) Data directory, returns a '$data/...' path.
-      - If under the current .blend file's folder (or subfolders), returns a path relative to the blend file.
-      - Otherwise, returns an absolute path.
-
-    Args:
-        filepath (str | Path): The path to the file, as used or stored by/in Blender.
-    Returns:
-        Path: The resolved path, either as a relative path (to the blend file) or an absolute path.
-    """
-    if is_fs_builtin_path(filepath):
-        # Already $data-prefixed (can happen from certain shader textures)
-        return Path(normalize_path_separators(filepath))
-
-    # Check if inside FS data directory
-    if (fs_path := as_fs_relative_path(filepath)).parts and fs_path.parts[0] == '$data':
-        return fs_path
-
-    # Try to make path relative to the .blend file
-    blend_dir = Path(bpy.data.filepath).parent.resolve()
-    target_path = Path(bpy.path.abspath(str(filepath))).resolve(strict=False)
+def relative_or_absolute_path(filepath: Path, directory: Path) -> Path:
+    """Express a file relative to a directory on the same drive or share."""
     try:
-        # NOTE: Path.relative_to (pathlib) does not support paths outside its base location before Python 3.12
-        # https://docs.python.org/3.12/library/pathlib.html#pathlib.PurePath.relative_to
-        # Blender will remain on Python 3.11 until 2026 https://vfxplatform.com/ so use os.path.relpath until then
-        return Path(os.path.relpath(str(target_path), str(blend_dir)))
+        return Path(os.path.relpath(filepath, directory))
     except ValueError:
-        return target_path  # Happens if on another drive
+        return filepath
+
+
+def runtime_file(path: Path, *, texture: bool = False, game_dir: Path | None = None) -> Path | None:
+    """Locate the runtime file, preferring a sibling DDS for PNG texture references."""
+    candidates = (path.with_suffix(".dds"), path) if texture and path.suffix.lower() == ".png" else (path,)
+    if game_dir is not None:
+        root = game_dir.resolve()
+        for candidate in candidates:
+            if not candidate.resolve().is_relative_to(root):
+                raise InvalidGamePathError(f"File {candidate} resolves outside {game_dir}")
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
 def sort_blender_objects_by_outliner_ordering(objects: list[BlenderObject]) -> list[BlenderObject]:
@@ -212,9 +155,7 @@ def sort_blender_objects_by_outliner_ordering(objects: list[BlenderObject]) -> l
 def get_fs_data_path(as_path: bool = False) -> str | Path:
     """Returns the path to the Farming Simulator data directory."""
     fs_data_path = bpy.context.preferences.addons[__package__].preferences.fs_data_path
-    if as_path:
-        return Path(fs_data_path)
-    return fs_data_path
+    return Path(fs_data_path) if as_path else fs_data_path
 
 
 def humanize_template(template: str) -> str:

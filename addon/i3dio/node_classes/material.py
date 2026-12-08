@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import ClassVar
 
 import bpy
@@ -150,14 +151,16 @@ class Material(Node):
                 xml_i3d.write_attribute(elem, "value", value)
 
             for texture in self.i3d_attrs.shader_material_textures:
-                self.logger.debug(f"Texture: '{texture.source}', default: {texture.default_source}")
-                if '' != texture.source != texture.default_source:
-                    texture_dict = {'name': texture.name, 'fileId': str(self.i3d.add_file_image(texture.source))}
+                source = texture.source
+                self.logger.debug(f"Texture: '{source}', default: {texture.default_source}")
+                if source and source != texture.default_source:
+                    file_id = self.i3d.add_file_image(source, library=self.i3d_attrs.id_data.library)
+                    texture_dict = {'name': texture.name, 'fileId': str(file_id)}
                     xml_i3d.SubElement(self.element, 'Custommap', texture_dict)
 
     def _write_texture_to_xml(self, texture_path: str, xml_key: str, bump_depth: float = None) -> None:
         """Handles writing texture file references to XML."""
-        self.logger.debug(f"Has {xml_key}: {utility.as_export_path(texture_path).as_posix()!r}")
+        self.logger.debug(f"Has {xml_key}: {texture_path!r}")
         file_id = self.i3d.add_file_image(texture_path)
         self.xml_elements[xml_key] = xml_i3d.SubElement(self.element, xml_key)
         self._write_attribute('fileId', file_id, xml_key)
@@ -192,4 +195,8 @@ class Material(Node):
     def _image_path(tex: ShaderImageTextureWrapper | bpy.types.ShaderNodeTexImage | None) -> str | None:
         if not tex or not tex.image:
             return None
-        return tex.image.filepath_from_user() or (tex.image.filepath if tex.image.filepath else None)
+        authored = tex.image.filepath
+        if authored and not authored.startswith("//") and not Path(authored).is_absolute():
+            # Blender's image lookup can turn a bare path into a drive-rooted path.
+            return authored
+        return tex.image.filepath_from_user() or authored or None
