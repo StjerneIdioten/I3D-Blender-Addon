@@ -1,6 +1,7 @@
 """Check exported IndexedTriangleSets in triangle-corner order."""
 
 import bpy
+import pytest
 
 TRIANGLE = ((0, 0, 0), (1, 0, 0), (0, 1, 0))
 IDENTITY_AXES = {"axis_forward": "Y", "axis_up": "Z"}
@@ -67,6 +68,11 @@ def _values(corners, key):
     return [tuple(float(value) for value in corner[key].split()) for corner in corners]
 
 
+def _generic(obj, domain, values):
+    attr = obj.data.attributes.new("generic", "FLOAT", domain)
+    attr.data.foreach_set("value", values)
+
+
 def test_linked_shape_keeps_fallback_subset_between_overrides(empty_scene, export_i3d):
     a, b, override_a, override_b = [bpy.data.materials.new(name) for name in ("A", "B", "OverrideA", "OverrideB")]
     source = _triangle_strip(empty_scene, "Source", (a, None, b), (2, 1, 0, 1))
@@ -90,3 +96,58 @@ def test_linked_shape_keeps_fallback_subset_between_overrides(empty_scene, expor
     for (_, triangles), offsets in zip(source_draws, ((0,), (3, 9), (6,)), strict=True):
         for corners, offset in zip(triangles, offsets, strict=True):
             assert _values(corners, "p") == [(x + offset, y, z) for x, y, z in TRIANGLE]
+
+
+@pytest.mark.parametrize(("domain", "count"), [("FACE", 1), ("CORNER", 3)])
+def test_unsupported_generic_domain_omits_vertex_channel(empty_scene, export_i3d, addon_log, domain, count):
+    obj = _mesh(empty_scene, "UnsupportedGeneric")
+    _generic(obj, domain, [0.25] * count)
+
+    for _ in range(2):
+        root = export_i3d(**IDENTITY_AXES).root
+        node, geometry = _shape(root, obj.name)
+        [(name, [corners])] = _draws(root, node, geometry)
+        assert name == "i3d_default_material"
+        assert _values(corners, "p") == list(TRIANGLE)
+        assert geometry.find("Vertices").get("generic") is None
+        assert all("g" not in corner for corner in corners)
+    assert sum(f"has domain '{domain}'" in record.message for record in addon_log.records) == 2
+
+
+@pytest.mark.parametrize("apply_transforms", [True, False])
+def test_merge_children_keeps_point_generics_and_scalar_fallbacks(empty_scene, export_i3d, apply_transforms):
+    shared, other = [bpy.data.materials.new(name) for name in ("Shared", "Other")]
+    owner = _mesh(empty_scene, "MergeChildrenRoot", materials=(other,))
+    owner.location = (10, 0, 0)
+    owner.i3d_merge_children.enabled = True
+    owner.i3d_merge_children.apply_transforms = apply_transforms
+    owner.i3d_merge_children.interpolation_steps = 5
+
+    a = _mesh(empty_scene, "A", materials=(shared,))
+    b = _mesh(empty_scene, "B", materials=(shared,))
+    nested = _mesh(empty_scene, "BNested", materials=(other,))
+    c = _mesh(empty_scene, "C", materials=(shared,))
+    a.parent = b.parent = c.parent = owner
+    nested.parent = b
+    a.location, b.location, c.location = (2, 0, 0), (0, 0, 3), (-2, 0, 0)
+    nested.location = (0, 2, 0)
+    _generic(a, "POINT", (0.125, 0.25, 0.5))
+    _generic(b, "CORNER", (0.75,) * 3)
+
+    root = export_i3d(features_to_export={"MERGE_CHILDREN"}, **IDENTITY_AXES).root
+    node, geometry = _shape(root, owner.name)
+    assert geometry.find("Vertices").get("generic") == "true"
+    assert {shape.get("name") for shape in root.findall("Scene//Shape")} == {owner.name}
+    [(name_a, triangles_a), (name_b, triangles_b)] = _draws(root, node, geometry)
+    assert (name_a, name_b) == ("Shared", "Other")
+    expected = (
+        ((2, 0, 0) if apply_transforms else (0, 0, 0), (0.125, 0.25, 0.5)),
+        ((0, 0, 3) if apply_transforms else (0, 0, 0), (5 / 32767,) * 3),
+        ((-2, 0, 0) if apply_transforms else (0, 0, 0), (10 / 32767,) * 3),
+        ((0, 2, 3) if apply_transforms else (0, 2, 0), (5 / 32767,) * 3),
+    )
+    for corners, (offset, generics) in zip(triangles_a + triangles_b, expected, strict=True):
+        assert _values(corners, "p") == [tuple(p + t for p, t in zip(point, offset)) for point in TRIANGLE]
+        assert [value[0] for value in _values(corners, "g")] == pytest.approx(generics)
+        assert _values(corners, "n") == [(0, 0, 1)] * 3
+        assert all("bi" not in corner for corner in corners)

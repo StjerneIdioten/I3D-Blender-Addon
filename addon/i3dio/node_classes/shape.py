@@ -242,17 +242,20 @@ class IndexedTriangleSet(Node):
                     self.logger.warning(f"Unsupported color domain '{color_layer.domain}' for mesh {mesh.name!r}.")
 
         generic_values = None
-        if self.is_geo_nodes_generic:
-            if "generic" in mesh.attributes:
-                self.logger.debug(f"Found 'generic' attribute on object {obj.name!r}, likely from Geometry Nodes.")
-                generic_layer = mesh.attributes['generic']
-                if generic_layer.domain == 'POINT':
+        if (generic_layer := mesh.attributes.get('generic')) is not None:
+            if generic_layer.domain != 'POINT':
+                self.logger.warning(
+                    f"'generic' attribute on object {obj.name!r} has domain '{generic_layer.domain}', "
+                    "but only 'POINT' domain is supported. Attribute will be ignored."
+                )
+            elif not self.is_merge_group and self.bone_mapping is None:
+                if generic_layer.data_type in {'FLOAT', 'INT', 'INT8', 'BOOLEAN'}:
                     generic_values = np.empty(num_verts, dtype=np.float32)
                     generic_layer.data.foreach_get('value', generic_values)
                 else:
                     self.logger.warning(
-                        f"'generic' attribute on object {obj.name!r} has domain '{generic_layer.domain}', "
-                        "but only 'POINT' domain is supported. Attribute will be ignored."
+                        f"'generic' attribute on object {obj.name!r} has type '{generic_layer.data_type}'. "
+                        "Only scalar attributes are supported. Attribute will be ignored."
                     )
 
         # NOTE: Vertex groups are stored on the object and not the mesh
@@ -534,7 +537,6 @@ class IndexedTriangleSet(Node):
         """
         self.logger.info(f"Starting Subset-by-Subset processing of {len(meshes_to_process)} mesh blocks.")
 
-        self.is_geo_nodes_generic = any("generic" in m['evaluated_mesh'].mesh.attributes for m in meshes_to_process)
         # Max 4 UV layers allowed per mesh
         self.final_max_uv_layers = min(
             4,
@@ -567,6 +569,8 @@ class IndexedTriangleSet(Node):
             if needs_padding:
                 mesh_data = self._pad_mesh_data(mesh_data, object_name)
             extracted_mesh_data.append((entry, mesh_data))
+
+        self.is_geo_nodes_generic = any(data.generic_values is not None for _, data in extracted_mesh_data)
 
         # Keep a list of contiguous contributions per material, in the order
         # in which their triangles are first encountered.
