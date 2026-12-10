@@ -396,31 +396,30 @@ def test_collection_instances_expand_the_same_source_into_distinct_subtrees(
 
     (earlier_node,) = ctx.ir.nodes_for(earlier)
     (later_node,) = ctx.ir.nodes_for(later)
-    earlier_first, earlier_second, later_first, later_second, direct = ctx.ir.nodes_for(member)
+    earlier_member, later_member, direct = ctx.ir.nodes_for(member)
     assert list(ctx.ir.iter_roots()) == [earlier_node, later_node, direct]
     assert all(node.instance_owner_id is None for node in (earlier_node, later_node, direct))
     assert ctx.ir.nodes_for(source) == ()
     expected_order = []
-    for index, (instance, members) in enumerate(
-        ((earlier_node, (earlier_first, earlier_second)), (later_node, (later_first, later_second)))
-    ):
+    for index, (instance, occurrence) in enumerate(((earlier_node, earlier_member), (later_node, later_member))):
         expected_order.append(instance.id)
+        assert occurrence.instance_owner_id == instance.id
         if keep_collections:
-            groups = (ctx.ir.nodes_for(first_group)[index], ctx.ir.nodes_for(second_group)[index])
-            assert ctx.ir.children_ids(instance.id) == tuple(group.id for group in groups)
-            for group, occurrence in zip(groups, members, strict=True):
+            first, second = ctx.ir.nodes_for(first_group)[index], ctx.ir.nodes_for(second_group)[index]
+            assert ctx.ir.children_ids(instance.id) == (first.id, second.id)
+            for group in (first, second):
                 assert (group.parent_id, group.instance_owner_id) == (instance.id, instance.id)
-                assert ctx.ir.children_ids(group.id) == (occurrence.id,)
-                assert occurrence.parent_id == group.id
-                expected_order.extend((group.id, occurrence.id))
+            assert ctx.ir.children_ids(first.id) == (occurrence.id,)
+            assert ctx.ir.children_ids(second.id) == ()
+            assert occurrence.parent_id == first.id
+            expected_order.extend((first.id, occurrence.id, second.id))
         else:
-            assert ctx.ir.children_ids(instance.id) == tuple(occurrence.id for occurrence in members)
-            assert all(occurrence.parent_id == instance.id for occurrence in members)
-            expected_order.extend(occurrence.id for occurrence in members)
-        assert all(occurrence.instance_owner_id == instance.id for occurrence in members)
+            assert ctx.ir.children_ids(instance.id) == (occurrence.id,)
+            assert occurrence.parent_id == instance.id
+            expected_order.append(occurrence.id)
 
     assert ctx.ir.node_order == [*expected_order, direct.id]
-    assert len(set(ctx.ir.node_ids_for(member))) == 5
+    assert len(set(ctx.ir.node_ids_for(member))) == 3
     if not keep_collections:
         assert ctx.ir.nodes_for(first_group) == ctx.ir.nodes_for(second_group) == ()
 

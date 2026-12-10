@@ -113,8 +113,10 @@ class _Traversal:
 
             for child_collection in current.children.values():
                 walk_collection(child_collection, contents_parent_id)
-            # Each direct link to a root keeps its occurrence in the collection hierarchy.
             for root in _sorted_objects(obj for obj in current.objects if obj in root_objects):
+                if instance_owner_id is not None:
+                    # The first link claims this root and its object subtree for this expansion.
+                    root_objects.remove(root)
                 self.walk_object(
                     root,
                     contents_parent_id,
