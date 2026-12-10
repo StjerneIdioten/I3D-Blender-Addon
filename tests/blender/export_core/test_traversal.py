@@ -486,6 +486,17 @@ def test_scope_preserves_sibling_order_for_case_only_sort_ties(empty_scene, make
     assert child_names == expected
 
 
+def test_include_children_preserves_input_order_for_tied_selected_roots(empty_scene, make_export_context):
+    from bl_ext.user_default.i3dio.export_core.pipeline import run_export
+    from bl_ext.user_default.i3dio.export_core.scope import ObjectScope
+
+    roots = [_empty(empty_scene.collection, "Tie" + "0" * i + "1") for i in range(12)]
+    for order in (roots, list(reversed(roots))):
+        ctx = make_export_context()
+        run_export(ctx, ObjectScope((*order, order[0]), include_children=True))
+        assert [node.source.blender_ref for node in ctx.ir.iter_roots()] == order
+
+
 def test_export_pipeline_builds_ir_before_running_default_validation(empty_scene, make_export_context):
     from bl_ext.user_default.i3dio.export_core.pipeline import run_export
     from bl_ext.user_default.i3dio.export_core.scope import CollectionScope

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import bpy
@@ -18,7 +18,7 @@ def build_object_roots(ctx: ExportContext, objects: Iterable[bpy.types.Object]) 
     Objects with no ancestor in the provided object set are traversed with their
     full child hierarchies. Exclusion is handled during traversal.
     """
-    roots = _sorted_objects(_iter_object_roots(set(objects)))
+    roots = _sorted_objects(_iter_object_roots(objects))
     has_included_roots = any(not obj.i3d_attributes.exclude_from_export for obj in roots)
     children_by_parent = _direct_children_by_parent() if has_included_roots else {}
     traversal = _Traversal(ctx)
@@ -43,7 +43,9 @@ def add_collection_tree(
     _Traversal(ctx).walk_collection_scope(collection, parent_id, emit_self=emit_self)
 
 
-def _iter_object_roots(members: set[bpy.types.Object]) -> Iterator[bpy.types.Object]:
+def _iter_object_roots(objects: Iterable[bpy.types.Object]) -> Iterator[bpy.types.Object]:
+    # Keep input order for equal natural sort keys while indexing selected ancestors.
+    members = dict.fromkeys(objects)
     omitted_ancestors: dict[bpy.types.Object, bpy.types.Object | None] = {}
     for obj in members:
         parent = obj.parent
@@ -55,7 +57,7 @@ def _iter_object_roots(members: set[bpy.types.Object]) -> Iterator[bpy.types.Obj
 
 def _find_scope_ancestor(
     parent: bpy.types.Object,
-    members: set[bpy.types.Object],
+    members: Container[bpy.types.Object],
     omitted_ancestors: dict[bpy.types.Object, bpy.types.Object | None],
     *,
     prune_excluded_outside_scope: bool = False,
