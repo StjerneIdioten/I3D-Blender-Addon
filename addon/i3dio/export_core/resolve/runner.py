@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import TYPE_CHECKING
 
+from .kinds import classify_nodes
+
 if TYPE_CHECKING:
     import logging
 
@@ -76,14 +78,12 @@ def _per_node(fn: NodePassFn, *, emitted_only: bool = False) -> PassFn:
 
 
 def _validate_ir(ctx: ExportContext) -> None:
-    ctx.ir.validate_basic()
+    ctx.ir.validate_basic(require_resolved=True)
 
 
 RESOLVE_PHASES: tuple[ResolvePhase, ...] = (
-    phase(
-        "validate",
-        ctx_pass("basic_ir", _validate_ir),
-    ),
+    phase("classify", ctx_pass("kinds", classify_nodes)),
+    phase("validate", ctx_pass("basic_ir", _validate_ir)),
 )
 
 
