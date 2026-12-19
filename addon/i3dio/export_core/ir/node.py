@@ -122,6 +122,7 @@ class ReferencePayload:
     reference_id: int | None = None
     runtime_loaded: bool = False
     child_path: str | None = None
+    reference_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
