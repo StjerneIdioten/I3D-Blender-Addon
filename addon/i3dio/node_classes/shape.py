@@ -1,5 +1,4 @@
-import dataclasses
-from collections import ChainMap, OrderedDict, defaultdict
+from collections import ChainMap, OrderedDict
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -69,14 +68,15 @@ class EvaluatedMesh:
 
 @dataclass
 class MeshExtraction:
-    loop_positions: np.ndarray  # (num_loops, 3) positions per face corner (loop)
+    positions: np.ndarray  # (num_verts, 3)
     normals: np.ndarray  # (num_loops, 3) normals per face corner (loop)
-    uvs: np.ndarray | None  # List of (num_loops, 2) UV arrays or None
-    colors: np.ndarray | None  # (num_loops, 4) RGBA or None
+    uvs: list[np.ndarray]  # Each layer has shape (num_loops, 2)
+    colors: np.ndarray | None  # (num_verts or num_loops, 4) RGBA
+    colors_per_point: bool
     loop_vertex_indices: np.ndarray  # (num_loops,) mapping loop to vertex
     blend_indices: np.ndarray | None  # (num_verts, 4) or None
     blend_weights: np.ndarray | None  # (num_verts, 4) or None
-    generic_values: np.ndarray | None  # (num_loops,) or None, used for generic meshes (geo nodes)
+    generic_values: np.ndarray | None  # (num_verts,) or None, used for generic meshes (geo nodes)
     triangle_loop_indices: np.ndarray  # (num_tris, 3) indices of loops for each triangle
     tri_material_indices: np.ndarray  # (num_tris,) material slot for each triangle
 
@@ -89,12 +89,8 @@ class LocalMeshResult:
     mesh_obj: bpy.types.Mesh
 
 
-@dataclass
-class TriangleAssignment:
-    mesh_data: MeshExtraction
-    loop_indices: np.ndarray  # shape (3,)
-    id_value: float
-    material: bpy.types.Material
+# The triangle row selection is None when a contribution uses the whole mesh.
+_SubsetContribution = tuple[MeshExtraction, float | int | None, np.ndarray | None]
 
 
 class IndexedTriangleSet(Node):
@@ -136,7 +132,7 @@ class IndexedTriangleSet(Node):
         self.bind_index: int = 0
 
         self.material_ids: list[int] = []
-        self.subset_slot_indices: list[int] = []
+        self.subset_slot_indices: list[int | None] = []
         self.tangent: bool = False
         self.final_skin_bind_node_ids: list[int] = []
 
@@ -207,66 +203,74 @@ class IndexedTriangleSet(Node):
 
         # Vertex positions
         positions = np.empty((num_verts, 3), dtype=np.float32)
-        mesh.vertices.foreach_get('co', positions.ravel())
+        mesh.attributes['position'].data.foreach_get('vector', positions.ravel())
         # Loop data
         loop_vertex_indices = np.empty(num_loops, dtype=np.int32)
         mesh.loops.foreach_get('vertex_index', loop_vertex_indices)
         normals = np.empty((num_loops, 3), dtype=np.float32)
-        mesh.loops.foreach_get('normal', normals.ravel())
+        mesh.corner_normals.foreach_get('vector', normals.ravel())
         # Triangles
         tri_loop_indices = np.empty(num_tris * 3, dtype=np.int32)
         mesh.loop_triangles.foreach_get('loops', tri_loop_indices)
         tri_loop_indices = tri_loop_indices.reshape(num_tris, 3)
-        tri_material_indices = np.empty(num_tris, dtype=np.int32)
-        mesh.loop_triangles.foreach_get('material_index', tri_material_indices)
+        if (material_indices := mesh.attributes.get('material_index')) is None:
+            tri_material_indices = np.zeros(num_tris, dtype=np.int32)
+        else:
+            face_material_indices = np.empty(len(mesh.polygons), dtype=np.int32)
+            material_indices.data.foreach_get('value', face_material_indices)
+            triangle_faces = np.empty(num_tris, dtype=np.int32)
+            mesh.loop_triangle_polygons.foreach_get('value', triangle_faces)
+            tri_material_indices = face_material_indices[triangle_faces]
 
-        uvs = None
+        uvs = []
         uv_layers = mesh.uv_layers
         uv_keys = list(uv_layers.keys())
-        if uv_keys:
-            if self.i3d.get_setting('alphabetic_uvs'):
-                uv_keys = sorted(uv_keys)
-            uvs = [np.zeros((num_loops, 2), dtype=np.float32) for _ in range(self.final_max_uv_layers)]
-            for i, uv_key in enumerate(uv_keys[: self.final_max_uv_layers]):
-                uv_layers[uv_key].data.foreach_get('uv', uvs[i].ravel())
+        if self.i3d.get_setting('alphabetic_uvs'):
+            uv_keys.sort()
+        for uv_key in uv_keys[: self.final_max_uv_layers]:
+            uv = np.empty((num_loops, 2), dtype=np.float32)
+            uv_layers[uv_key].uv.foreach_get('vector', uv.ravel())
+            uvs.append(uv)
 
         colors = None
+        colors_per_point = False
         if len(mesh.color_attributes):
             # Fallback to first layer if no active color layer is set
             color_layer = mesh.color_attributes.active_color or mesh.color_attributes[0]
-            match color_layer.domain:
-                case 'CORNER':  # Color data stored per corner (loop)
-                    colors = np.empty((num_loops, 4), dtype=np.float32)
-                    color_layer.data.foreach_get('color_srgb', colors.ravel())
-                case 'POINT':  # Color data stored per vertex
-                    verts_colors = np.empty((num_verts, 4), dtype=np.float32)
-                    color_layer.data.foreach_get('color_srgb', verts_colors.ravel())
-                    colors = verts_colors[loop_vertex_indices]
-                case _:
-                    self.logger.warning(f"Unsupported color domain '{color_layer.domain}' for mesh {mesh.name!r}.")
+            domain = color_layer.domain
+            if domain in {'POINT', 'CORNER'}:
+                colors_per_point = domain == 'POINT'
+                colors = np.empty((num_verts if colors_per_point else num_loops, 4), dtype=np.float32)
+                color_layer.data.foreach_get('color_srgb', colors.ravel())
+            else:
+                self.logger.warning(f"Unsupported color domain '{domain}' for mesh {mesh.name!r}.")
 
         generic_values = None
-        if self.is_geo_nodes_generic:
-            if "generic" in mesh.attributes:
-                self.logger.debug(f"Found 'generic' attribute on object {obj.name!r}, likely from Geometry Nodes.")
-                generic_layer = mesh.attributes['generic']
-                if generic_layer.domain == 'POINT':
+        if (generic_layer := mesh.attributes.get('generic')) is not None:
+            if generic_layer.domain != 'POINT':
+                self.logger.warning(
+                    f"'generic' attribute on object {obj.name!r} has domain '{generic_layer.domain}', "
+                    "but only 'POINT' domain is supported. Attribute will be ignored."
+                )
+            elif not self.is_merge_group and self.bone_mapping is None:
+                if generic_layer.data_type in {'FLOAT', 'INT', 'INT8', 'BOOLEAN'}:
                     generic_values = np.empty(num_verts, dtype=np.float32)
                     generic_layer.data.foreach_get('value', generic_values)
                 else:
                     self.logger.warning(
-                        f"'generic' attribute on object {obj.name!r} has domain '{generic_layer.domain}', "
-                        "but only 'POINT' domain is supported. Attribute will be ignored."
+                        f"'generic' attribute on object {obj.name!r} has type '{generic_layer.data_type}'. "
+                        "Only scalar attributes are supported. Attribute will be ignored."
                     )
 
         # NOTE: Vertex groups are stored on the object and not the mesh
-        vert_bone_indices, vert_bone_weights = self._extract_skinning_data(mesh, obj)
+        vert_bone_indices, vert_bone_weights = self._extract_skinning_data(mesh, obj, loop_vertex_indices)
 
         return MeshExtraction(
-            loop_positions=positions[loop_vertex_indices],
+            positions=positions,
             normals=normals,
             uvs=uvs,
             colors=colors,
+            colors_per_point=colors_per_point,
             loop_vertex_indices=loop_vertex_indices,
             blend_indices=vert_bone_indices,
             blend_weights=vert_bone_weights,
@@ -276,7 +280,7 @@ class IndexedTriangleSet(Node):
         )
 
     def _extract_skinning_data(
-        self, mesh: bpy.types.Mesh, mesh_object: bpy.types.Object
+        self, mesh: bpy.types.Mesh, mesh_object: bpy.types.Object, loop_vertex_indices: np.ndarray
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
         """Extracts, processes, and normalizes skinning data for up to 4 bone influences."""
         if not self.bone_mapping:
@@ -293,15 +297,15 @@ class IndexedTriangleSet(Node):
             vg.index: self.bone_mapping[vg.name] for vg in mesh_object.vertex_groups if vg.name in self.bone_mapping
         }
         if not vg_map:
-            self.logger.warning(
+            self.logger.debug(
                 f"Object {mesh_object.name!r} (mesh {mesh.name!r}) is skinned "
                 "but has no vertex groups matching the armature bones."
             )
             return None, None
 
         # The 'skinBindNodeIds' attribute must be sorted by node ID. This creates the final mapping.
-        self.final_skin_bind_node_ids = sorted(vg_map.values())
-        node_id_to_final_index = {node_id: i for i, node_id in enumerate(self.final_skin_bind_node_ids)}
+        bind_node_ids = sorted(vg_map.values())
+        node_id_to_final_index = {node_id: i for i, node_id in enumerate(bind_node_ids)}
 
         # Extract all raw weight data from the mesh vertices
         groups_per_vert = np.array([len(v.groups) for v in mesh.vertices], dtype=np.int32)
@@ -367,8 +371,11 @@ class IndexedTriangleSet(Node):
 
         # Normalize weights so each vertex's influences sum to 1.0
         row_sums = final_weights.sum(axis=1, keepdims=True)
+        if not (row_sums[loop_vertex_indices] > 0).any():
+            return None, None
         # Avoid division by zero for vertices with no valid weights assigned
         np.divide(final_weights, row_sums, out=final_weights, where=row_sums != 0)
+        self.final_skin_bind_node_ids = bind_node_ids
         return final_indices, final_weights
 
     def _get_vertex_buffer_dtype(self) -> np.dtype:
@@ -383,7 +390,7 @@ class IndexedTriangleSet(Node):
             fields.append(('color', '(4,)f4'))  # RGBA color as a vector of 4 floats
         if self.is_merge_group or self.is_generic or self.is_geo_nodes_generic:
             fields.append(('id', 'f4'))
-        if self.bone_mapping is not None:
+        if self.final_skin_bind_node_ids:
             fields.extend(
                 [
                     ('blend_indices', '(4,)i4'),  # Vector of 4 ints
@@ -392,72 +399,147 @@ class IndexedTriangleSet(Node):
             )
         return np.dtype(fields)
 
-    def _pad_mesh_data(self, mesh_data: MeshExtraction, obj_name: str) -> MeshExtraction:
-        """Pads the mesh data to ensure it has the correct number of UVs and colors."""
+    def _warn_about_missing_layers(self, mesh_data: MeshExtraction, obj_name: str) -> None:
+        """Warn when a contributor uses the subset's UV or color defaults."""
         group_type = "Shape"
         if self.is_merge_group:
             group_type = "Merge Group"
         elif self.is_generic:
             group_type = "Merge Children (generic)"
 
-        max_uvs = self.final_max_uv_layers
-        padded_uvs = mesh_data.uvs
-        padded_colors = mesh_data.colors
-        nothing_to_pad = True
-
         if self.final_has_uvs:
-            if padded_uvs is None:
+            if not mesh_data.uvs:
                 self.logger.warning(
                     f"{group_type} Inconsistency: Object {obj_name!r} has no UV layers, "
                     f"but other meshes in the group do. Padding with defaults."
                 )
-                padded_uvs = [np.zeros((len(mesh_data.loop_positions), 2), dtype=np.float32) for _ in range(max_uvs)]
-                nothing_to_pad = False
-            elif len(padded_uvs) < max_uvs:
+            elif len(mesh_data.uvs) < self.final_max_uv_layers:
                 self.logger.warning(
                     f"{group_type} Inconsistency: Object {obj_name!r} has fewer UVs than expected. "
-                    f"Padding with zeros to match {max_uvs} UV layers."
+                    f"Padding with zeros to match {self.final_max_uv_layers} UV layers."
                 )
-                padded_uvs = list(padded_uvs) + [
-                    np.zeros((len(mesh_data.loop_positions), 2), dtype=np.float32)
-                    for _ in range(max_uvs - len(padded_uvs))
-                ]
-                nothing_to_pad = False
 
-        if self.should_pad_colors and padded_colors is None:
+        if self.should_pad_colors and mesh_data.colors is None:
             self.logger.warning(
                 f"{group_type} Inconsistency: Object {obj_name!r} has no color attributes, "
                 f"but other meshes in the group do. Padding with defaults."
             )
-            padded_colors = np.ones((len(mesh_data.loop_positions), 4), dtype=np.float32)
-            nothing_to_pad = False
 
-        if nothing_to_pad:
-            self.logger.debug(
-                f"{group_type} Object {obj_name!r} has correct number of UVs and colors, no padding needed."
-            )
-            return mesh_data
-
-        return dataclasses.replace(mesh_data, uvs=padded_uvs, colors=padded_colors)
-
-    def _get_safe_material(
-        self, obj: bpy.types.Object, mat_idx: int, fallback_material: bpy.types.Material | None, warned: set
+    def _get_fallback_material(
+        self, obj_name: str, slots: list[bpy.types.Material | None], slot_index: int
     ) -> bpy.types.Material:
-        """Safely retrieves a material by index from the mesh data."""
-        if 0 <= mat_idx < len(obj.material_slots):
-            mat = obj.material_slots[mat_idx].material
-            if mat is not None:
-                return mat
-        if not any(slot.material is not None for slot in obj.material_slots):
-            return fallback_material or self.i3d.get_default_material().blender_material
-
-        if obj.name not in warned:
+        """Choose the legacy fallback and warn once for the first missing slot."""
+        materials = {material for material in slots if material is not None}
+        if materials:
             self.logger.warning(
-                f"Object {obj.name!r} has a triangle referencing an empty or out-of-bounds material slot "
-                f"(index {mat_idx}). Using fallback/default material."
+                f"Object {obj_name!r} has a triangle referencing an empty or out-of-bounds material slot "
+                f"(index {slot_index}). Using fallback/default material."
             )
-            warned.add(obj.name)
-        return fallback_material or self.i3d.get_default_material().blender_material
+            if len(materials) == 1:
+                return next(iter(materials))
+        return self.i3d.get_default_material().blender_material
+
+    def _group_mesh_triangles(
+        self, obj_name: str, slots: list[bpy.types.Material | None], triangle_slots: np.ndarray
+    ) -> list[tuple[bpy.types.Material, np.ndarray | None]]:
+        """Return each used material and its triangle rows in first-use order."""
+        min_slot = int(triangle_slots.min())
+        max_slot = int(triangle_slots.max())
+        num_slots = len(slots)
+        if min_slot == max_slot:
+            material = slots[min_slot] if 0 <= min_slot < num_slots else None
+            if material is None:
+                material = self._get_fallback_material(obj_name, slots, min_slot)
+            return [(material, None)]
+
+        # Give repeated material names one label. The extra slot represents
+        # out-of-bounds indices, which use the same fallback as empty slots.
+        labels_by_name: dict[str, int] = {}
+        slot_labels = np.full(num_slots + 1, -1, dtype=np.int32)
+        for index, material in enumerate(slots):
+            if material is not None:
+                slot_labels[index] = labels_by_name.setdefault(material.name, len(labels_by_name))
+
+        slot_rows = triangle_slots
+        if min_slot < 0 or max_slot >= num_slots:
+            slot_rows = np.where((triangle_slots >= 0) & (triangle_slots < num_slots), triangle_slots, num_slots)
+        labels = slot_labels[slot_rows]
+        resolved_slots = slots
+        if labels.min() < 0:
+            missing = labels < 0
+            fallback = self._get_fallback_material(obj_name, slots, int(triangle_slots[missing.argmax()]))
+            labels[missing] = labels_by_name.setdefault(fallback.name, len(labels_by_name))
+            resolved_slots = [material if material is not None else fallback for material in slots] + [fallback]
+
+        if len(labels_by_name) == 1:
+            return [(resolved_slots[slot_rows[0]], None)]
+
+        groups = []
+        for label in range(len(labels_by_name)):
+            rows = np.flatnonzero(labels == label)
+            if rows.size:
+                first = rows[0]
+                groups.append((first, resolved_slots[slot_rows[first]], rows))
+        groups.sort(key=lambda group: group[0])
+        return [(material, rows) for _, material, rows in groups]
+
+    def _pack_subset(
+        self, contributions: list[_SubsetContribution], dtype: np.dtype
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Pack referenced corners and map tessellated triangle corners back to their rows."""
+        tessellated = [data.triangle_loop_indices.size > data.loop_vertex_indices.size for data, _, _ in contributions]
+        triangle_to_dot = None
+        if any(tessellated):
+            num_corners = sum(
+                data.triangle_loop_indices.size if rows is None else rows.size * 3 for data, _, rows in contributions
+            )
+            triangle_to_dot = np.empty(num_corners, dtype=np.intp)
+
+        corner_rows = []
+        next_corner = num_dots = 0
+        for (data, _, rows), compact in zip(contributions, tessellated, strict=True):
+            tri_loops = data.triangle_loop_indices if rows is None else data.triangle_loop_indices[rows]
+            loops = tri_loops.reshape(-1)
+            if triangle_to_dot is not None:
+                end = next_corner + loops.size
+                mapping = triangle_to_dot[next_corner:end]
+                if compact:
+                    referenced = np.zeros(data.loop_vertex_indices.size, dtype=bool)
+                    referenced[loops] = True
+                    # The cumulative count gives the one-based packed row of
+                    # each referenced loop, in ascending loop-index order.
+                    mapping[:] = np.cumsum(referenced, dtype=np.int32)[loops]
+                    mapping += num_dots - 1
+                    loops = np.flatnonzero(referenced)
+                else:
+                    mapping[:] = np.arange(num_dots, num_dots + loops.size, dtype=np.intp)
+                next_corner = end
+            corner_rows.append(loops)
+            num_dots += loops.size
+
+        subset_dots = np.empty(num_dots, dtype=dtype)
+        start = 0
+        for (data, id_value, _), loops in zip(contributions, corner_rows, strict=True):
+            end = start + loops.size
+            dots = subset_dots[start:end]
+            vertices = data.loop_vertex_indices[loops]
+            dots['position'] = data.positions[vertices]
+            dots['normal'] = data.normals[loops]
+
+            for i in range(self.final_max_uv_layers):
+                dots[f'uv{i}'] = data.uvs[i][loops] if i < len(data.uvs) else 0.0
+            if self.export_colors:
+                color_indices = vertices if data.colors_per_point else loops
+                dots['color'] = data.colors[color_indices] if data.colors is not None else 1.0
+            if data.generic_values is not None:
+                dots['id'] = data.generic_values[vertices]
+            elif self.is_merge_group or self.is_generic:
+                dots['id'] = id_value
+            elif self.bone_mapping is not None and data.blend_indices is not None:
+                dots['blend_indices'] = data.blend_indices[vertices]
+                dots['blend_weights'] = data.blend_weights[vertices]
+            start = end
+        return subset_dots, triangle_to_dot
 
     def _process_meshes(self, meshes_to_process: list[dict]) -> None:
         """
@@ -465,8 +547,8 @@ class IndexedTriangleSet(Node):
         producing packed, unique vertices and triangle indices for export.
         """
         self.logger.info(f"Starting Subset-by-Subset processing of {len(meshes_to_process)} mesh blocks.")
+        self.final_skin_bind_node_ids.clear()
 
-        self.is_geo_nodes_generic = any("generic" in m['evaluated_mesh'].mesh.attributes for m in meshes_to_process)
         # Max 4 UV layers allowed per mesh
         self.final_max_uv_layers = min(
             4,
@@ -487,8 +569,7 @@ class IndexedTriangleSet(Node):
         # Group ALL triangles from ALL meshes by material
         self.logger.debug("Grouping all triangles by final material subset...")
 
-        # Extract & pad mesh data
-        padded_mesh_data_cache = {}
+        # Extract mesh data in its original domains. Apply defaults when packing.
         extracted_mesh_data: list[tuple[dict, MeshExtraction]] = []
         for entry in meshes_to_process:
             ev: EvaluatedMesh = entry['evaluated_mesh']
@@ -498,62 +579,31 @@ class IndexedTriangleSet(Node):
                 self.logger.warning(f"Object {object_name!r} has no valid mesh data. Skipping.")
                 continue
             if needs_padding:
-                mesh_id = id(mesh_data)
-                if mesh_id not in padded_mesh_data_cache:
-                    self.logger.debug(f"Padding mesh data for {object_name!r}")
-                    # In case of multiple meshes, we need to ensure that all of them have same amount of uvs & colors
-                    padded_mesh_data_cache[mesh_id] = self._pad_mesh_data(mesh_data, object_name)
-                final_mesh_data = padded_mesh_data_cache[mesh_id]
-            else:
-                final_mesh_data = mesh_data
-            # Store both entry and its mesh data for later use
-            extracted_mesh_data.append((entry, final_mesh_data))
+                self._warn_about_missing_layers(mesh_data, object_name)
+            extracted_mesh_data.append((entry, mesh_data))
 
-        # Assign triangles to subsets by material
-        subset_data_to_process: defaultdict[list[TriangleAssignment]] = defaultdict(list)
+        self.is_geo_nodes_generic = any(data.generic_values is not None for _, data in extracted_mesh_data)
+
+        # Keep a list of contiguous contributions per material, in the order
+        # in which their triangles are first encountered.
+        subsets: dict[str, tuple[bpy.types.Material, list[_SubsetContribution]]] = {}
+        root = self.evaluated_mesh.object
+        blender_slots = [slot.material for slot in root.material_slots]
         for entry, mesh_data in extracted_mesh_data:
             obj = entry['evaluated_mesh'].object
-            unique_mats_in_mesh = {slot.material for slot in obj.material_slots if slot.material is not None}
-            fallback_material = None
-            if len(unique_mats_in_mesh) == 1:
-                fallback_material = next(iter(unique_mats_in_mesh))
-            elif not len(unique_mats_in_mesh):
-                fallback_material = self.i3d.get_default_material().blender_material
-            warned = set()  # Track warnings per mesh to avoid duplicates
-            for i, mat_idx in enumerate(mesh_data.tri_material_indices):
-                material = self._get_safe_material(obj, mat_idx, fallback_material, warned)
-                subset_data_to_process[material.name].append(
-                    TriangleAssignment(
-                        mesh_data=mesh_data,
-                        loop_indices=mesh_data.triangle_loop_indices[i],
-                        id_value=entry['id_value'],
-                        material=material,
-                    )
-                )
+            slots = blender_slots if obj == root else [slot.material for slot in obj.material_slots]
+            for material, rows in self._group_mesh_triangles(obj.name, slots, mesh_data.tri_material_indices):
+                _, contributions = subsets.setdefault(material.name, (material, []))
+                contributions.append((mesh_data, entry['id_value'], rows))
 
-        # Build master list of unique materials from processed mesh data which have triangles assigned to them.
-        all_used_materials = []
-        visited_materials = set()
-        for mat_name, tris in subset_data_to_process.items():
-            if tris:
-                mat = tris[0].material
-                if mat and mat not in visited_materials:
-                    all_used_materials.append(mat)
-                    visited_materials.add(mat)
-
-        # Only used by instances: this maps each exported subset/material back to its slot index
-        # in the original object, so instanced shapes assign materials in the right order.
-        blender_slots = [slot.material for slot in self.evaluated_mesh.object.material_slots]
-        self.subset_slot_indices = [blender_slots.index(mat) for mat in all_used_materials if mat in blender_slots]
+        # Keep one entry per subset. A fallback material may have no source slot.
+        self.subset_slot_indices = [
+            blender_slots.index(material) if material in blender_slots else None for material, _ in subsets.values()
+        ]
         self.logger.debug(f"Subset slot indices: {self.subset_slot_indices!r}")
 
-        # Create final mapping based on the globally ordered materials
-        master_material_map = OrderedDict({mat.name: i for i, mat in enumerate(all_used_materials)})
-        material_object_map = {mat.name: mat for mat in all_used_materials}
-
-        self.logger.debug(f"Found {len(master_material_map)} unique materials across all processed meshes.")
-
-        self.material_ids = [self.i3d.add_material(material_object_map[name]) for name in master_material_map.keys()]
+        self.logger.debug(f"Found {len(subsets)} unique materials across all processed meshes.")
+        self.material_ids = [self.i3d.add_material(material) for material, _ in subsets.values()]
         self.tangent = self.tangent or any(self.i3d.materials[mat_id].is_normalmapped() for mat_id in self.material_ids)
 
         def _decide_color_for_mesh(mesh_mode: str, override: str, shader_requires: bool, has_color_attr: bool) -> bool:
@@ -605,73 +655,21 @@ class IndexedTriangleSet(Node):
         vertex_offset = 0
         triangle_offset = 0
 
-        for mat_name in master_material_map.keys():
-            tri_data_list: list[TriangleAssignment] = subset_data_to_process[mat_name]
-            if not tri_data_list:
-                continue
-            # Preallocate, fill, and process the triangles for this material subset using numpy!
-            num_tris = len(tri_data_list)
-            num_loops_in_subset = num_tris * 3
-
-            self.logger.debug(f"Processing subset for material {mat_name!r} with {num_tris} triangles...")
-
-            # Prepare mapping of unique mesh_data objects to indices for this subset
-            mesh_data_to_index = {}
-            unique_mesh_datas: list[MeshExtraction] = []
-
-            # Preallocate triangle corner arrays for all triangles in this material subset
-            all_triangle_loop_indices = np.empty(num_loops_in_subset, dtype=np.int32)  # Each entry is a loop index
-            all_triangle_mesh_indices = np.empty(num_loops_in_subset, dtype=np.int32)  # a mesh_data index
-            all_triangle_id_values = np.empty(num_loops_in_subset, dtype=np.float32)  # the id_value for that triangle
-
-            write_idx = 0
-            for assignment in tri_data_list:
-                # Get a unique index for each mesh_data instance in this subset
-                mesh_data_id = id(assignment.mesh_data)
-                if mesh_data_id not in mesh_data_to_index:
-                    mesh_data_to_index[mesh_data_id] = len(unique_mesh_datas)
-                    unique_mesh_datas.append(assignment.mesh_data)
-                mesh_data_idx = mesh_data_to_index[mesh_data_id]
-                # Assign the three loop indices and associated mesh_data and id_value for this triangle
-                all_triangle_loop_indices[write_idx : write_idx + 3] = assignment.loop_indices
-                all_triangle_mesh_indices[write_idx : write_idx + 3] = mesh_data_idx
-                all_triangle_id_values[write_idx : write_idx + 3] = assignment.id_value
-                write_idx += 3
-
-            subset_dots = np.empty(num_loops_in_subset, dtype=dot_dtype)
-
-            for mesh_data_idx, mesh_data in enumerate(unique_mesh_datas):
-                mask = all_triangle_mesh_indices == mesh_data_idx
-                indices_for_this_mesh = all_triangle_loop_indices[mask]
-                ids_for_this_mesh = all_triangle_id_values[mask]
-                vertex_indices_for_loops = mesh_data.loop_vertex_indices[indices_for_this_mesh]
-
-                subset_dots['position'][mask] = mesh_data.loop_positions[indices_for_this_mesh]
-                subset_dots['normal'][mask] = mesh_data.normals[indices_for_this_mesh]
-
-                if self.final_has_uvs and mesh_data.uvs is not None:
-                    for i in range(min(self.final_max_uv_layers, len(mesh_data.uvs))):
-                        subset_dots[f'uv{i}'][mask] = mesh_data.uvs[i][indices_for_this_mesh]
-                if self.export_colors and mesh_data.colors is not None:
-                    subset_dots['color'][mask] = mesh_data.colors[indices_for_this_mesh]
-                if mesh_data.generic_values is not None:
-                    subset_dots['id'][mask] = mesh_data.generic_values[vertex_indices_for_loops]
-                elif self.is_merge_group or self.is_generic:
-                    subset_dots['id'][mask] = ids_for_this_mesh
-                elif self.bone_mapping is not None and mesh_data.blend_indices is not None:
-                    # Assign the entire (num_loops, 4) array to the field
-                    subset_dots['blend_indices'][mask] = mesh_data.blend_indices[vertex_indices_for_loops]
-                    subset_dots['blend_weights'][mask] = mesh_data.blend_weights[vertex_indices_for_loops]
+        for mat_name, (_, contributions) in subsets.items():
+            subset_dots, triangle_to_dot = self._pack_subset(contributions, dot_dtype)
 
             # Perform the weld on this single, complete subset. This creates the unique vertices for this subset.
             unique_verts_in_subset, inverse_indices = np.unique(subset_dots, return_inverse=True)
 
-            # The inverse_indices are the new triangles, with indices relative "to this subset".
+            if triangle_to_dot is not None:
+                inverse_indices = inverse_indices[triangle_to_dot]
             new_triangles = inverse_indices.reshape(-1, 3)
+            if vertex_offset:
+                new_triangles += vertex_offset
 
             # Append results and update offsets
             final_vertices_list.append(unique_verts_in_subset)
-            final_triangles_list.append(new_triangles + vertex_offset)
+            final_triangles_list.append(new_triangles)
 
             subsets_info = {
                 'firstIndex': triangle_offset,
@@ -680,7 +678,7 @@ class IndexedTriangleSet(Node):
                 'numIndices': len(new_triangles) * 3,
             }
 
-            if slot_name := self.i3d.materials[material_object_map[mat_name].name].get_slot_name():
+            if slot_name := self.i3d.materials[mat_name].get_slot_name():
                 self.logger.debug(f"Subset for {mat_name!r} have slot name: {slot_name!r}")
                 subsets_info['materialSlotName'] = slot_name
 
@@ -694,11 +692,15 @@ class IndexedTriangleSet(Node):
                 f"{len(new_triangles)} triangles for material {mat_name!r}."
             )
             # Clean up large arrays for this subset
-            del subset_dots, unique_verts_in_subset, inverse_indices, new_triangles
+            del subset_dots, triangle_to_dot, unique_verts_in_subset, inverse_indices, new_triangles
 
         # Finalize and Cache
-        self.final_vertices = np.concatenate(final_vertices_list) if final_vertices_list else np.array([])
-        self.final_triangles = np.concatenate(final_triangles_list) if final_triangles_list else np.array([])
+        if len(final_vertices_list) == 1:
+            self.final_vertices = final_vertices_list[0]
+            self.final_triangles = final_triangles_list[0]
+        else:
+            self.final_vertices = np.concatenate(final_vertices_list) if final_vertices_list else np.array([])
+            self.final_triangles = np.concatenate(final_triangles_list) if final_triangles_list else np.array([])
         self.final_subsets = final_subsets_info
 
         self.logger.info("Finished mesh processing.")
@@ -747,7 +749,7 @@ class IndexedTriangleSet(Node):
         elif self.is_merge_group:
             self.logger.debug(f"Setting singleblendweights to True for merge group {self.name!r}")
             self._write_attribute('singleblendweights', True, 'vertices')
-        elif self.bone_mapping is not None:
+        elif self.final_skin_bind_node_ids:
             self.logger.debug(f"Setting blendweights to True for skinned shape {self.name!r}")
             self._write_attribute('blendweights', True, 'vertices')
 
@@ -770,7 +772,7 @@ class IndexedTriangleSet(Node):
                     vertex_attributes['g'] = f"{vert_row['id']}"
                 elif self.is_merge_group:
                     vertex_attributes['bi'] = f"{int(vert_row['id'])}"
-            elif self.bone_mapping is not None:
+            elif self.final_skin_bind_node_ids:
                 vertex_attributes['bw'] = " ".join(f"{w:.6g}" for w in vert_row['blend_weights'])
                 vertex_attributes['bi'] = " ".join(str(i) for i in vert_row['blend_indices'])
 
@@ -998,14 +1000,14 @@ class ShapeNode(SceneGraphNode):
                 f"Instance={self.blender_object.name}, shape_id={self.shape_id}"
             )
             blender_slots = [slot.material for slot in self.blender_object.material_slots]
-            material_ids = [
-                self.i3d.add_material(
-                    blender_slots[slot_idx]
-                    if 0 <= slot_idx < len(blender_slots) and blender_slots[slot_idx]
-                    else self.i3d.get_default_material().blender_material
-                )
-                for slot_idx in shape.subset_slot_indices
-            ]
+            material_ids = shape.material_ids.copy()
+            for index, slot_idx in enumerate(shape.subset_slot_indices):
+                if slot_idx is None:
+                    continue
+                material = blender_slots[slot_idx] if slot_idx < len(blender_slots) else None
+                if material is None:
+                    material = self.i3d.get_default_material().blender_material
+                material_ids[index] = self.i3d.add_material(material)
             self.logger.debug(f"writing {len(material_ids)} material IDs for instanced shape")
             self._write_attribute('materialIds', ' '.join(map(str, material_ids)))
 
