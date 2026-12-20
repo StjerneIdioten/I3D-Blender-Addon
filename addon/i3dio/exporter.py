@@ -27,7 +27,7 @@ from .utility import BlenderObject, get_fs_data_path, sort_blender_objects_by_ou
 
 logger = addon_logging.get_logger(__name__)
 
-BINARIZER_TIMEOUT_IN_SECONDS = 30
+BINARIZER_TIMEOUT_IN_SECONDS = 300
 
 
 def export_blend_to_i3d(operator, filepath: str, axis_forward, axis_up, settings) -> dict:
@@ -43,7 +43,7 @@ def export_blend_to_i3d(operator, filepath: str, axis_forward, axis_up, settings
         log_context = addon_logging.export_log_file(log_filepath)
 
     export_report = ExportReport()
-    time_start = time.time()
+    time_start = time.perf_counter()
 
     # Wrap everything in a try/catch to handle addon breaking exceptions and also get them in the log file
     with log_context, capture_export_report(addon_logging.addon_logger, export_report):
@@ -110,7 +110,13 @@ def export_blend_to_i3d(operator, filepath: str, axis_forward, axis_up, settings
             if i3d.anim_links:
                 i3d.add_animations()
 
+            write_start = time.perf_counter()
             i3d.export_to_i3d_file()
+            write_end = time.perf_counter()
+            logger.info(
+                f"I3D export (excluding binarization) took {write_end - time_start:.3f} seconds "
+                f"(file writing: {write_end - write_start:.3f} seconds)"
+            )
 
             if operator.binarize_i3d:
                 _binarize_i3d(filepath, logger)
@@ -128,7 +134,7 @@ def export_blend_to_i3d(operator, filepath: str, axis_forward, axis_up, settings
         else:
             export_data['success'] = True
         finally:
-            export_data["time"] = time.time() - time_start
+            export_data["time"] = time.perf_counter() - time_start
             logger.info(f"Export took {export_data['time']:.3f} seconds")
 
     report_to_operator(operator, export_report)
@@ -404,7 +410,15 @@ def _binarize_i3d(filepath: str, logger: logging.Logger):
         logger.error("No game data path set in preferences. Skipping binarization.")
         return
 
+    try:
+        file_size = Path(filepath).stat().st_size
+    except OSError:
+        logger.debug(f"Could not determine unbinarized I3D file size: {filepath!r}", exc_info=True)
+    else:
+        logger.info(f"Unbinarized I3D file size: {file_size / 1024 ** 2:.2f} MiB")
+
     logger.info(f"Starting binarization of {filepath!r}")
+    time_start = time.perf_counter()
     try:
         conversion_result = subprocess.run(
             args=[str(converter_exe_path), '-in', str(filepath), '-out', str(filepath), '-gamePath', f"{game_path}/"],
@@ -454,3 +468,5 @@ def _binarize_i3d(filepath: str, logger: logging.Logger):
         logger.error(f"i3dConverter.exe timed out after {BINARIZER_TIMEOUT_IN_SECONDS} seconds. Output: {e.output!r}")
     except Exception:
         logger.exception("Unexpected error while running i3dConverter.exe")
+    finally:
+        logger.info(f"Binarization took {time.perf_counter() - time_start:.3f} seconds")
