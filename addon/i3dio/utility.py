@@ -7,15 +7,17 @@ from __future__ import annotations
 import math
 import os
 import re
+from collections.abc import Iterable
 from numbers import Real
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import bpy
 import mathutils
 from idprop.types import IDPropertyArray
 
 BlenderObject = bpy.types.Object | bpy.types.Collection
+BlenderObjectT = TypeVar("BlenderObjectT", bound=BlenderObject)
 
 FLOAT_EXPORT_TOLERANCE = 1e-6
 _EXPORT_SEQUENCE_TYPES = (
@@ -198,7 +200,7 @@ def as_export_path(filepath: str | Path) -> Path:
         return target_path  # Happens if on another drive
 
 
-def sort_blender_objects_by_outliner_ordering(objects: list[BlenderObject]) -> list[BlenderObject]:
+def sort_blender_objects_by_outliner_ordering(objects: Iterable[BlenderObjectT]) -> list[BlenderObjectT]:
     """
     Blenders outliner does not follow a stricly lexographical ordering, but rather what is called a "natural" ordering.
     This function implements the same ordering as per:
