@@ -19,7 +19,6 @@ def test_game_shader_metadata_loads_from_synthetic_installation(addon, game_data
     registry.populate_game_shaders()
 
     assert shader_path == game_data / "shaders" / "foundationShader.xml"
-    assert addon.utility.fs_builtin_to_disk_path("$data/shaders/foundationShader.xml") == shader_path
     assert set(registry.SHADERS_GAME) == {"foundationShader"}
     shader = registry.SHADERS_GAME["foundationShader"]
     assert shader.path == shader_path

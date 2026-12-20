@@ -2,12 +2,13 @@
 
 from __future__ import annotations  # Enables python 4.0 annotation typehints fx. class self-referencing
 
+from pathlib import Path
 from typing import Type, Union
 
 import bpy
 import mathutils
 
-from . import addon_logging, xml_i3d
+from . import addon_logging, utility, xml_i3d
 
 
 # ruff: noqa: F405
@@ -24,10 +25,17 @@ class I3D:
     ):
         self.logger = addon_logging.get_export_logger_for(self, object_name=name)
         self._ids = {'node': 1, 'shape': 1, 'material': 1, 'file': 1}
+        blend_path = bpy.data.filepath
         self.paths = {
+            'blend_folder': Path(blend_path).parent.resolve() if blend_path else None,
             'i3d_file_path': i3d_file_path,
-            'i3d_folder': i3d_file_path[0 : i3d_file_path.rfind('\\')],
+            'i3d_folder': utility.i3d_reference_directory(i3d_file_path),
         }
+        data_dir = utility.get_fs_data_path(as_path=True)
+        try:
+            self.game_data_dir = data_dir if data_dir.is_absolute() and data_dir.is_dir() else None
+        except OSError:
+            self.game_data_dir = None
 
         # Initialize top-level categories
         self.xml_elements = {'Root': xml_i3d.i3d_root_element(name)}
@@ -286,7 +294,14 @@ class I3D:
         # Return the default material
         return self.materials[default_material_name]
 
-    def add_file(self, file_type: Type[File], path_to_file: str) -> int:
+    def add_file(self, file_type: Type[File], path_to_file: str, *, library: bpy.types.Library | None = None) -> int:
+        if utility.is_fs_builtin_path(path_to_file):
+            path_to_file = utility.normalize_path_separators(path_to_file)
+        else:
+            path = Path(bpy.path.abspath(bpy.path.native_pathsep(path_to_file), library=library))
+            if not path.is_absolute():
+                raise ValueError(f"Use an absolute path or a // path from a saved blend file: {path_to_file!r}")
+            path_to_file = str(path)
         if path_to_file not in self.files:
             self.logger.debug("New File")
             file_id = self._next_available_id('file')
@@ -299,14 +314,14 @@ class I3D:
             return file_id
         return self.files[path_to_file].id
 
-    def add_file_image(self, path_to_file: str) -> int:
-        return self.add_file(Image, path_to_file)
+    def add_file_image(self, path_to_file: str, *, library: bpy.types.Library | None = None) -> int:
+        return self.add_file(Image, path_to_file, library=library)
 
     def add_file_shader(self, path_to_file: str) -> int:
         return self.add_file(Shader, path_to_file)
 
-    def add_file_reference(self, path_to_file: str) -> int:
-        return self.add_file(Reference, path_to_file)
+    def add_file_reference(self, path_to_file: str, *, library: bpy.types.Library | None = None) -> int:
+        return self.add_file(Reference, path_to_file, library=library)
 
     def get_setting(self, setting: str):
         return self.settings[setting]
