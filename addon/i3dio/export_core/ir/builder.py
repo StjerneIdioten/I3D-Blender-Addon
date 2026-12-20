@@ -28,7 +28,15 @@ if TYPE_CHECKING:
 class SceneBuilder:
     ctx: ExportContext
 
-    def _create_node(self, *, name: str, source: NodeSource, payload: NodePayload, parent_id: int | None) -> SceneNode:
+    def _create_node(
+        self,
+        *,
+        name: str,
+        source: NodeSource,
+        payload: NodePayload,
+        parent_id: int | None,
+        instance_owner_id: int | None = None,
+    ) -> SceneNode:
         """Create a new node, add it to the IR, and return the node for final specialization."""
         node = SceneNode(
             id=self.ctx.ids.alloc(IdKind.NODE),
@@ -36,28 +44,33 @@ class SceneBuilder:
             source=source,
             payload=payload,
             parent_id=parent_id,
+            instance_owner_id=instance_owner_id,
         )
 
         self.ctx.ir.add_node(node)
         return node
 
-    def add_object(self, obj: bpy.types.Object, *, parent_id: int | None) -> int:
+    def add_object(self, obj: bpy.types.Object, *, parent_id: int | None, instance_owner_id: int | None = None) -> int:
         """Add an object node to the IR."""
         node = self._create_node(
             name=obj.name,
             source=ObjectSource.from_object(obj),
             payload=UnresolvedPayload(),
             parent_id=parent_id,
+            instance_owner_id=instance_owner_id,
         )
         return node.id
 
-    def add_collection(self, collection: bpy.types.Collection, *, parent_id: int | None) -> int:
+    def add_collection(
+        self, collection: bpy.types.Collection, *, parent_id: int | None, instance_owner_id: int | None = None
+    ) -> int:
         """Add a collection node to the IR."""
         node = self._create_node(
             name=collection.name,
             source=CollectionSource.from_collection(collection),
             payload=TransformGroupPayload(),
             parent_id=parent_id,
+            instance_owner_id=instance_owner_id,
         )
         return node.id
 
