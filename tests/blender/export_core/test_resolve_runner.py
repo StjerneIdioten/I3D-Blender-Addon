@@ -96,3 +96,14 @@ def test_default_phases_validate_ir_and_explicit_empty_phases_bypass_validation(
     resolve_all(ctx, phases=())
     with pytest.raises(KeyError, match="Parent node 99 does not exist"):
         resolve_all(ctx)
+
+
+def test_default_phases_reject_unresolved_non_object_nodes(make_export_context):
+    from bl_ext.user_default.i3dio.export_core.ir.node import SceneNode, SyntheticSource, UnresolvedPayload
+    from bl_ext.user_default.i3dio.export_core.resolve.runner import resolve_all
+
+    ctx = make_export_context()
+    ctx.ir.add_node(SceneNode(id=1, name="Synthetic", source=SyntheticSource(), payload=UnresolvedPayload()))
+
+    with pytest.raises(RuntimeError, match="Node 1 is still unresolved"):
+        resolve_all(ctx)

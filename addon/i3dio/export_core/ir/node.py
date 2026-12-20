@@ -122,6 +122,7 @@ class ReferencePayload:
     reference_id: int | None = None
     runtime_loaded: bool = False
     child_path: str | None = None
+    reference_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +155,7 @@ class SceneNode:
 
     The IR stores export intent, not XML directly. Traversal creates mostly unresolved nodes,
     resolve passes classify/fill them, and serializers later consume the finalized state.
+    Instance ownership records the nearest collection expansion at discovery, independent of parenting.
     """
 
     id: int
@@ -166,6 +168,7 @@ class SceneNode:
     emit: bool = True
     attrs: XmlAttrs = field(default_factory=XmlAttrs)
     source_object_type_override: str | None = None
+    instance_owner_id: int | None = None
 
     @property
     def kind(self) -> NodeKind:
